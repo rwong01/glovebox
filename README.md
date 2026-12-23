@@ -120,6 +120,50 @@ You do **not** need a Storage bucket, Edge Functions, a connection string, or
 the database password. Receipt images go to the vision model and are dropped —
 only the transcription is stored, so nothing but text reaches the database.
 
+### Install on your home screen
+
+Use the stable production HTTPS URL from Vercel when installing, rather than a
+per-deployment preview URL. The manifest gives Glovebox a stable app identity,
+home-screen icons, and its own standalone window.
+
+- **iPhone / iPad:** open the production URL in Safari, tap Share → Add to Home
+  Screen, leave Open as Web App enabled if shown, then tap Add.
+- **Android:** open the production URL in Chrome and choose Install app or
+  Add to Home screen from its menu.
+- **Desktop Chrome / Edge:** use the install control in the address bar or menu.
+
+Open the installed app and sign in there. iOS may keep its login separate from
+Safari's. Supabase persists the session and refreshes it automatically; you do
+not need to sign in every time you open the app. Browser/OS storage clearing,
+sign-out, and server-side session revocation can still require another login.
+
+Service records live in Supabase, not in the home-screen installation or Vercel's
+filesystem, so app updates and reinstalls do not delete saved records. Use the
+same Supabase project across production deployments and the same account when
+signing back in. Configure the production origin in Supabase's Site URL and
+Redirect URLs as described above.
+
+An internet connection is required to load the app, read or save records, and
+scan receipts. This installation does not queue offline changes.
+
+### Supabase free-tier activity check
+
+Vercel Cron calls `/api/keep-alive` once daily, around 09:00 UTC (Hobby timing
+can vary within the hour). Set a random `CRON_SECRET` of at least 32 characters
+in the Vercel production environment; Vercel supplies it as a bearer token.
+Requests without it fail closed. Redeploy after setting the secret.
+
+The check requests Supabase's REST API description using the existing public
+key. It does not read personal records, send email, or write anything. It is
+best-effort activity: Supabase may still pause free projects for low activity,
+and only Pro guarantees no inactivity pauses. See
+https://supabase.com/docs/guides/platform/going-into-prod.
+
+A 200 response means the API answered successfully; 502 means it is unavailable
+or still restoring. A scheduled check cannot unpause a project or repair its
+DNS. If an active project's hostname does not resolve, check the project URL
+and contact Supabase if restoration does not complete.
+
 ---
 
 ## How the flagging works

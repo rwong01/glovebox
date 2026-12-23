@@ -1,7 +1,40 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { normaliseExtraction, parseImageInput } from './vision.js'
+import { extractReceipt, normaliseExtraction, parseImageInput } from './vision.js'
 import { parseMeasurementValue, toCanonicalMeasurement } from './serviceItems.js'
+
+describe('Gemini capacity failures', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  function mockGemini(...responses) {
+    vi.stubEnv('GEMINI_API_KEY', 'test-key')
+    vi.stubEnv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+    const request = vi.fn()
+    for (const response of responses) request.mockResolvedValueOnce(response)
+    vi.stubGlobal('fetch', request)
+    return request
+  }
+
+  it('uses the fallback on overload and returns its extraction', async () => {
+    const request = mockGemini(new Response('Busy', { status: 503 }), Response.json({
+      candidates: [{ content: { parts: [{ text: '{"vendor":"Auto Shop","line_items":[]}' }] } }],
+    }))
+    await expect(extractReceipt({ image: 'YWJj' })).resolves.toMatchObject({ vendor: 'Auto Shop' })
+    expect(request.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual([
+      'gemini-3.5-flash-lite:generateContent', 'gemini-3.1-flash-lite:generateContent',
+    ])
+    expect(request.mock.calls[1][1].signal).toBe(request.mock.calls[0][1].signal)
+  })
+
+  it('keeps actual rate limits on the existing queue path', async () => {
+    const request = mockGemini(new Response('Rate limited', { status: 429 }))
+    await expect(extractReceipt({ image: 'YWJj' })).rejects.toMatchObject({ statusCode: 429 })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('measurement conversion', () => {
   it('keeps a reading already in the canonical unit', () => {

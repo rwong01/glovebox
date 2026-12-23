@@ -31,6 +31,7 @@ const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'
  * your key can actually reach.
  */
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite'
+const FALLBACK_MODEL = DEFAULT_MODEL
 
 /** Leaves headroom under the function's 60s ceiling to still return an error. */
 const REQUEST_TIMEOUT_MS = 50_000
@@ -213,7 +214,7 @@ export async function extractReceipt({ image, mimeType, itemKeys } = {}) {
 
   let response
   try {
-    response = await fetch(`${API_BASE}/${model}:generateContent`, {
+    const request = {
       method: 'POST',
       signal: controller.signal,
       headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
@@ -242,7 +243,14 @@ export async function extractReceipt({ image, mimeType, itemKeys } = {}) {
           responseSchema: responseSchema(keys),
         },
       }),
-    })
+    }
+    response = await fetch(`${API_BASE}/${model}:generateContent`, request)
+    // Try the alternate model once on capacity errors. Both attempts share
+    // the same deadline, and quota errors still go back to the upload queue.
+    if (response.status === 503 && model !== FALLBACK_MODEL) {
+      await response.body?.cancel()
+      response = await fetch(`${API_BASE}/${FALLBACK_MODEL}:generateContent`, request)
+    }
   } catch (err) {
     if (err.name === 'AbortError') {
       throw Object.assign(new Error('The vision service took too long to respond.'), {
@@ -274,7 +282,11 @@ export async function extractReceipt({ image, mimeType, itemKeys } = {}) {
       })
     }
 
-    // 5xx is worth retrying; 400/403 is not.
+    if (response.status === 503) {
+      throw Object.assign(new Error('Receipt scanning is busy. Wait a moment, then tap Retry.'), {
+        statusCode: 502,
+      })
+    }
     throw Object.assign(new Error(message), { statusCode: response.status >= 500 ? 502 : 400 })
   }
 

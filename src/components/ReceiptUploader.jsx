@@ -423,7 +423,7 @@ function QueueRow({ item, onRetry, onRemove }) {
             </span>
           ) : null}
         </p>
-        <p className="truncate text-xs text-muted">
+        <p className={cn('text-xs text-muted', item.error ? 'break-words' : 'truncate')}>
           {item.error || item.summary || (item.quality?.ok === false ? item.quality.message : '')}
         </p>
       </div>

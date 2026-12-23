@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { dedupeRecords, findVisitFor, groupIntoVisits } from './visits.js'
+import { dedupeRecords, findVisitFor, groupIntoVisits, summariseServiceCosts } from './visits.js'
 
 let seq = 0
 const record = (overrides = {}) => ({
@@ -16,6 +16,22 @@ const record = (overrides = {}) => ({
   receipt_group: null,
   source: 'ocr',
   ...overrides,
+})
+
+it('counts distinct parts and labor once, and keeps undated and future bills out of YTD', () => {
+  const labor = record({ service_date: '2026-03-01', service_type: 'coolant', service_type_raw: 'Drain and refill coolant', cost: 116 })
+  const records = [
+    labor,
+    { ...labor, id: 'duplicate-labor' },
+    record({ service_date: '2026-03-01', service_type: 'coolant', service_type_raw: 'Antifreeze', cost: 36.99 }),
+    record({ service_date: '2025-04-01', cost: 25 }),
+    record({ service_date: null, cost: 10 }),
+    record({ service_date: '2026-12-01', cost: 60 }),
+  ]
+  expect(summariseServiceCosts(records, new Date(2026, 5, 1))).toEqual({
+    year: 2026, ytd: 152.99, total: 187.99, undated: 10,
+    years: [{ year: 2026, cost: 152.99 }, { year: 2025, cost: 25 }],
+  })
 })
 
 describe('grouping records into visits', () => {

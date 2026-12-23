@@ -153,10 +153,8 @@ function absorbUndatedVendors(visits) {
  * A multi-page invoice often repeats itself: a summary page lists what the
  * detail pages already itemised, so the same work arrives twice. The rules:
  *
- *   - A tracked item appears at most once per visit. "The oil was changed on
- *     this visit" is a single fact; a second oil_change row is a repeat, not a
- *     second oil change. Front and rear are separate keys, so an axle split is
- *     unaffected.
+ *   - A tracked item appears once per visit unless the invoice has distinct
+ *     priced lines for it, such as parts and labor for the same job.
  *   - Catch-all rows are compared on their printed wording, since a visit
  *     genuinely can have several. Two rows reading the same but carrying
  *     DIFFERENT non-null costs are two real lines, not a repeat.
@@ -188,17 +186,55 @@ export function dedupeRecords(records = []) {
 function isSameLineItem(a, b) {
   if (a.service_type !== b.service_type) return false
 
-  // Every tracked item is once-per-visit by definition.
-  if (a.service_type !== 'other') return true
-
-  if (normaliseText(a.service_type_raw) !== normaliseText(b.service_type_raw)) return false
-
-  // Same wording but two different prices means two real lines.
   const aCost = numberOrNull(a.cost)
   const bCost = numberOrNull(b.cost)
+  const aDescription = normaliseText(a.service_type_raw)
+  const bDescription = normaliseText(b.service_type_raw)
+  const sameDescription = aDescription === bDescription
+
+  if (a.service_type !== 'other') {
+    const separateCharges = aDescription && bDescription && !sameDescription &&
+      aCost > 0 && bCost > 0 && aCost !== bCost
+    return !separateCharges
+  }
+
+  if (!sameDescription) return false
+
+  // Same wording but two different prices means two real lines.
   if (aCost != null && bCost != null && aCost !== bCost) return false
 
   return true
+}
+
+/** Summarises logged visit costs by local calendar year, through today. */
+export function summariseServiceCosts(records, now = new Date()) {
+  const year = now.getFullYear()
+  const today = new Date(year, now.getMonth(), now.getDate())
+  const years = new Map()
+  let undatedCents = 0
+  let totalCents = 0
+
+  for (const visit of groupIntoVisits(records)) {
+    if (visit.cost == null) continue
+    const date = toDate(visit.date)
+    if (date && date > today) continue
+    const cents = Math.round(visit.cost * 100)
+    totalCents += cents
+    if (!date) {
+      undatedCents += cents
+      continue
+    }
+    const visitYear = date.getFullYear()
+    years.set(visitYear, (years.get(visitYear) ?? 0) + cents)
+  }
+
+  return {
+    year,
+    ytd: (years.get(year) ?? 0) / 100,
+    total: totalCents / 100,
+    undated: undatedCents / 100,
+    years: [...years].sort(([a], [b]) => b - a).map(([year, cents]) => ({ year, cost: cents / 100 })),
+  }
 }
 
 /** How much a row actually tells us, used to pick which copy survives. */

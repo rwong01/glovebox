@@ -9,6 +9,7 @@ import { RepairDatesDialog } from '../components/RepairDatesDialog.jsx'
 import { FlagList } from '../components/FlagList.jsx'
 import { LogMileageDialog } from '../components/LogMileageDialog.jsx'
 import { ServiceLogTable } from '../components/ServiceLogTable.jsx'
+import { ServiceCosts } from '../components/ServiceCosts.jsx'
 import { VehicleDialog } from '../components/VehicleDialog.jsx'
 import { Button } from '../components/ui/Button.jsx'
 import { SectionTitle } from '../components/ui/Card.jsx'
@@ -167,6 +168,8 @@ export default function VehicleDetail() {
           Add by hand
         </Button>
       </div>
+
+      {vehicleRecords.length > 0 ? <ServiceCosts records={vehicleRecords} /> : null}
 
       {vehicleRecords.length > 0 ? (
         <section className="mt-10">
