@@ -101,9 +101,24 @@ export async function updatePending(id, changes) {
   }
 }
 
-export async function deletePending(id) {
+// Commit the header to the next waiting page in the same transaction that
+// drops this one. Reloading between pages must not create an undated visit.
+export async function deletePending(id, previous) {
   try {
-    await tx('readwrite', (store) => store.delete(id))
+    await tx('readwrite', (store) => {
+      const get = store.get(id)
+      get.onsuccess = () => {
+        if (!get.result) return
+        store.delete(id)
+        const context = previous ?? get.result.previous
+        if (!context) return
+        const pages = store.index('vehicleId').getAll(get.result.vehicleId)
+        pages.onsuccess = () => {
+          const next = pages.result.sort((a, b) => a.capturedAt - b.capturedAt)[0]
+          if (next) store.put({ ...next, previous: context })
+        }
+      }
+    })
     return true
   } catch {
     return false

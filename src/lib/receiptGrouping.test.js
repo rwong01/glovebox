@@ -133,3 +133,27 @@ describe('completeness', () => {
     expect(isDocumentComplete(null)).toBe(false)
   })
 })
+
+describe('continuation boundaries', () => {
+  it('does not copy a completed document header onto an unidentified page', () => {
+    const [, next] = scan([{ ...invoiceHeader, pageCount: 1 }, page()])
+    expect(next.isNewDocument).toBe(true)
+    expect(next.page.serviceDate).toBeNull()
+  })
+
+  it('can learn an invoice number from page two', () => {
+    const [, next] = scan([
+      { ...invoiceHeader, documentRef: null },
+      page({ pageNumber: 2, documentRef: 'RO 12345' }),
+    ])
+    expect(next.isNewDocument).toBe(false)
+    expect(next.document.documentRef).toBe('RO 12345')
+    expect(next.page.mileage).toBe(84210)
+  })
+
+  it('does not overrule conflicting headers based on page number alone', () => {
+    const [, next] = scan([invoiceHeader, page({ pageNumber: 2, mileage: 90000 })])
+    expect(next.isNewDocument).toBe(true)
+    expect(next.page.documentRef).toBeNull()
+  })
+})

@@ -81,13 +81,12 @@ function startsNewDocument(open, extraction) {
 
   // (1) Explicit identity wins outright, in both directions.
   if (ref && openRef) return ref !== openRef
-  if (ref && !openRef) return true
+  if (isDocumentComplete(open)) return true
 
   // (2) An explicit "page 1" says a document begins here.
   if (extraction.pageNumber === 1) return true
-  // ...and any later page number says it does not, provided the open document
-  // has not already run past that count.
-  if (extraction.pageNumber > 1) return false
+  if (open.pageCount && extraction.pageCount && extraction.pageCount !== open.pageCount) return true
+  if (open.pageCount && extraction.pageNumber > open.pageCount) return true
 
   // (3) Header fields that disagree with the open document.
   if (extraction.serviceDate && open.serviceDate && extraction.serviceDate !== open.serviceDate) {
@@ -97,9 +96,13 @@ function startsNewDocument(open, extraction) {
     return true
   }
 
+  // A reference may appear for the first time in a continuation footer.
+  if (extraction.pageNumber > 1) return false
+  if (ref && !openRef) return true
+
   // A page carrying a header of its own, where the open document had none to
   // compare against, is most likely a fresh document rather than a continuation.
-  if (!open.serviceDate && !open.mileage && (extraction.serviceDate || extraction.mileage != null)) {
+  if (!open.serviceDate && open.mileage == null && (extraction.serviceDate || extraction.mileage != null)) {
     return true
   }
 

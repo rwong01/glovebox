@@ -617,3 +617,37 @@ describe('records with a field left blank', () => {
     expect(oil.lastService.mileage).toBeNull()
   })
 })
+
+describe('inspection and replacement evidence', () => {
+  it('uses recent dated readings without an odometer and keeps the inspection despite a declined repair', () => {
+    const front = ruleFor('brake_pads_front')[0]
+    const rules = [...RULES, { ...front, item_key: 'brake_pads' }]
+    const records = [
+      record({ service_type: 'brake_pads', measured_value: 2 }),
+      record({ service_type: 'brake_pads_front', measured_value: 8 }),
+      record({ service_type: 'brake_pads_front', service_date: monthsAgo(1), mileage_at_service: null,
+        measured_value: 1, service_type_raw: 'Front pads 1 mm, replacement declined' }),
+      record({ service_type: 'brake_pads_rear', service_date: monthsAgo(1), mileage_at_service: null, measured_value: 6 }),
+    ]
+    const result = buildFlags({ records, rules, now: NOW })
+    expect(flagFor(result, 'brake_pads')).toBeUndefined()
+    expect(flagFor(result, 'brake_pads_front')).toMatchObject({
+      status: STATUS.RED, estimatedValue: 1, dueOdometer: null, lastService: { mileage: null },
+    })
+  })
+
+  it('resets only tread known to predate a completed fitting on that axle', () => {
+    const records = [
+      record({ service_type: 'tires_tread_front', measured_value: 1 }),
+      record({ service_type: 'tires_tread_rear', measured_value: 2 }),
+      record({ service_type: 'tires_age_front', service_date: monthsAgo(1), mileage_at_service: null }),
+      record({ service_type: 'tires_age_rear', service_date: monthsAgo(1), service_type_raw: 'Quote: rear tires' }),
+    ]
+    const result = buildFlags({ records, rules: RULES, now: NOW })
+    expect(flagFor(result, 'tires_tread_front').status).toBe(STATUS.UNKNOWN)
+    expect(flagFor(result, 'tires_tread_rear').status).toBe(STATUS.RED)
+    expect(flagFor(result, 'tires_age_rear').status).toBe(STATUS.UNKNOWN)
+    records[2].service_date = null
+    expect(flagFor(buildFlags({ records, rules: RULES, now: NOW }), 'tires_tread_front').status).toBe(STATUS.RED)
+  })
+})

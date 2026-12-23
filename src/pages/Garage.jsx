@@ -51,6 +51,8 @@ export default function Garage() {
           <Skeleton className="h-[104px]" />
           <Skeleton className="h-[104px]" />
         </div>
+      ) : error ? (
+        <Button onClick={refresh}>Retry</Button>
       ) : vehicles.length === 0 ? (
         <EmptyState
           message="No vehicles yet."

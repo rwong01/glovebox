@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { extractReceipt, normaliseExtraction, parseImageInput } from './vision.js'
-import { parseMeasurementValue, toCanonicalMeasurement } from './serviceItems.js'
+import { isQuoteOnly, parseMeasurementValue, toCanonicalMeasurement } from './serviceItems.js'
 
 describe('Gemini capacity failures', () => {
   afterEach(() => {
@@ -187,4 +187,83 @@ describe('image input parsing', () => {
     expect(() => parseImageInput('not an image!')).toThrow(/base64/)
     expect(() => parseImageInput('')).toThrow(/No image/)
   })
+})
+
+describe('inspection and estimate', () => {
+  it('keeps paid checks and measurements without logging proposed work', () => {
+    const result = normaliseExtraction({
+      mileage: 'N/A',
+      line_items: [
+        { work_status: 'inspection', item_key: 'brake_pads_front', measured_value: '.25', measured_unit: 'in' },
+        { work_status: 'inspection', item_key: 'oil_change', description: 'Check oil', cost: 15 },
+        { work_status: 'quote', item_key: 'tires_age_front', description: 'New tires', cost: 500 },
+        { item_key: 'battery', description: 'Battery replacement declined', cost: 200 },
+      ],
+    })
+    expect(result.mileage).toBeNull()
+    expect(result.lineItems).toMatchObject([
+      { item_key: 'brake_pads_front', measured_value: 6.35 },
+      { item_key: 'other', cost: 15 },
+      { item_key: 'other', description: 'Quote: New tires', cost: null },
+      { item_key: 'other', cost: null },
+    ])
+  })
+
+  it('handles embedded units and rejects malformed readings', () => {
+    expect(toCanonicalMeasurement('8/32"', null, 'brake_pads_rear')).toBe(6.35)
+    expect(toCanonicalMeasurement('6.35mm', null, 'tires_tread_front')).toBe(8)
+    expect(toCanonicalMeasurement('1/8', 'in', 'brake_pads_front')).toBeNull()
+    expect(toCanonicalMeasurement(3, 'cm', 'brake_pads_front')).toBeNull()
+    expect(normaliseExtraction({ mileage: '-10', line_items: [{ cost: ' ' }] })).toMatchObject({
+      mileage: null, lineItems: [{ cost: null }],
+    })
+  })
+})
+
+describe('Gemini capacity handling', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    vi.useRealTimers()
+  })
+
+  it.each(['gemini-3.1-flash-lite', 'custom'])('retries 503 once with a shared deadline from %s', async (model) => {
+    vi.useFakeTimers()
+    vi.stubEnv('GEMINI_API_KEY', 'test')
+    vi.stubEnv('GEMINI_MODEL', model)
+    const request = vi.fn()
+      .mockResolvedValueOnce(new Response('', { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ candidates: [{ content: { parts: [{ text: '{"line_items":[]}' }] } }] }))
+    vi.stubGlobal('fetch', request)
+    const result = extractReceipt({ image: 'AAAA' })
+    await vi.advanceTimersByTimeAsync(1000)
+    await expect(result).resolves.toMatchObject({ lineItems: [] })
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls[1][0]).toContain('gemini-3.1-flash-lite')
+    expect(request.mock.calls[1][1].signal).toBe(request.mock.calls[0][1].signal)
+  })
+
+  it('never forwards provider error details to the user', async () => {
+    vi.stubEnv('GEMINI_API_KEY', 'test')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('internal configuration', { status: 403 })))
+    await expect(extractReceipt({ image: 'AAAA' })).rejects.toThrow(/rejected the request/)
+  })
+
+  it('passes 429 straight to the queue with the provider delay rounded up', async () => {
+    vi.stubEnv('GEMINI_API_KEY', 'test')
+    const request = vi.fn().mockResolvedValue(Response.json({
+      error: { details: [{ retryDelay: '2.5s' }] },
+    }, { status: 429 }))
+    vi.stubGlobal('fetch', request)
+    await expect(extractReceipt({ image: 'AAAA' })).rejects.toMatchObject({
+      statusCode: 429, retryAfter: 3, quotaScope: 'per-minute',
+    })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+})
+
+it('retains completed charges when the wording also mentions a recommendation', () => {
+  expect(isQuoteOnly('Performed manufacturer recommended maintenance')).toBe(false)
+  expect(isQuoteOnly('Oil changed, customer declined tires')).toBe(false)
+  expect(isQuoteOnly('Oil change not performed')).toBe(true)
 })

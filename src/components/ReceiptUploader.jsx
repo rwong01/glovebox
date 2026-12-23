@@ -35,8 +35,15 @@ const STATUS_LABEL = {
   paused: 'Rate limited',
 }
 
-const newId = () =>
-  (globalThis.crypto?.randomUUID?.() ?? `p-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  // Older mobile browsers expose getRandomValues but not randomUUID.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
 
 /**
  * The scanning flow: capture, check, extract, save.
@@ -60,6 +67,7 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
   const videoRef = useRef(null)
   const streamRef = useRef(null)
   const fileInputRef = useRef(null)
+  const mounted = useRef(false)
   const workingRef = useRef(false)
   // The document being assembled, carried across pages of one invoice.
   const documentRef = useRef(null)
@@ -70,6 +78,7 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
   const [starting, setStarting] = useState(false)
   const [pending, setPending] = useState(null) // a capture that failed the check
   const [items, setItems] = useState([])
+  const [ready, setReady] = useState(false)
   const [restored, setRestored] = useState(0)
   const [durable, setDurable] = useState(true)
   const [pausedUntil, setPausedUntil] = useState(null)
@@ -84,7 +93,13 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
 
   // Releasing the camera when the component goes away matters: on a phone the
   // recording indicator stays lit otherwise.
-  useEffect(() => stopCamera, [stopCamera])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      stopCamera()
+    }
+  }, [stopCamera])
 
   // Anything left over from a previous session — a batch that hit a quota, or a
   // tab that got discarded — comes back rather than needing a re-scan.
@@ -94,11 +109,13 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
       const available = await isPersistenceAvailable()
       if (!active) return
       setDurable(available)
-      if (!available) return
-
-      const rows = await listPending(vehicleId)
-      if (!active || rows.length === 0) return
-      setItems(rows.map((row) => ({ ...row, status: 'queued', error: null })))
+      const rows = available ? await listPending(vehicleId) : []
+      if (!active) return
+      setReady(true)
+      if (!rows.length) return
+      documentRef.current = rows[0].previous?.document
+      groupIdRef.current = rows[0].previous?.receiptGroup
+      setItems(rows.map((row) => row.status === 'failed' ? row : { ...row, status: 'queued', error: null }))
       setRestored(rows.length)
     })()
     return () => {
@@ -110,7 +127,9 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
     setCameraError(null)
     setStarting(true)
     try {
-      streamRef.current = await startCamera()
+      const stream = await startCamera()
+      if (!mounted.current) return stopStream(stream)
+      streamRef.current = stream
       setCameraOn(true)
     } catch (err) {
       setCameraError(describeCameraError(err))
@@ -144,7 +163,8 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
   const enqueue = useCallback(async (shot) => {
     // Persist first, queue second: a capture that never reaches storage is one
     // a crash would lose.
-    await savePending({ ...shot, status: 'queued' })
+    const previous = { document: documentRef.current, receiptGroup: groupIdRef.current }
+    if (!await savePending({ ...shot, status: 'queued', previous })) setDurable(false)
     setItems((current) => [...current, { ...shot, status: 'queued' }])
   }, [])
 
@@ -186,10 +206,11 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
   // would hit the vision API's rate limit and fail most of them.
   useEffect(() => {
     if (workingRef.current) return
-    if (pausedUntil && Date.now() < pausedUntil) return
+    if (pausedUntil) return
 
-    const next = items.find((item) => item.status === 'queued')
-    if (!next) return
+    // Later pages may depend on this one's header, so never skip a failed page.
+    const next = items.find((item) => item.status !== 'saved')
+    if (next?.status !== 'queued') return
 
     workingRef.current = true
     const patch = (id, changes) =>
@@ -197,26 +218,39 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
 
     ;(async () => {
       try {
-        patch(next.id, { status: 'reading' })
-        const { extraction } = await extractReceipt({ image: next.dataUrl, itemKeys })
+        let prepared = next.prepared
+        if (!prepared) {
+          patch(next.id, { status: 'reading' })
+          const { extraction } = await extractReceipt({ image: next.dataUrl, itemKeys })
+          if (!mounted.current) return
+          const assigned = assignPage(documentRef.current, extraction)
+          prepared = {
+            ...assigned,
+            receiptGroup: assigned.isNewDocument ? newId() : groupIdRef.current,
+            // Legacy captures could have non-UUID local keys.
+            pageId: next.id.startsWith('p-') ? newId() : next.id,
+          }
+          // Keep the exact same payload across network errors and reloads.
+          if (!await updatePending(next.id, { prepared })) setDurable(false)
+        }
 
-        // Stitch this page onto the document in progress, or start a new one.
-        const { isNewDocument, page, document } = assignPage(documentRef.current, extraction)
-        documentRef.current = document
-        if (isNewDocument) groupIdRef.current = newId()
-
-        patch(next.id, { status: 'saving' })
+        if (!mounted.current) return
+        const { page, document, isNewDocument, receiptGroup, pageId } = prepared
+        patch(next.id, { status: 'saving', prepared })
         const result = await saveRecord({
           vehicleId,
-          extraction: { ...page, receiptGroup: groupIdRef.current },
+          pageId,
+          extraction: { ...page, receiptGroup },
         })
 
-        // Uploaded and stored — release both the local copy and the full-size
-        // image, keeping only the thumbnail for the rest of the session.
-        await deletePending(next.id)
+        documentRef.current = document
+        groupIdRef.current = result.receiptGroup
+        const previous = { document, receiptGroup: result.receiptGroup }
+        if (!await deletePending(next.id, previous)) setDurable(false)
         patch(next.id, {
           status: 'saved',
           dataUrl: null,
+          prepared: null,
           continuation: !isNewDocument,
           summary: describePage(page, isNewDocument),
         })
@@ -227,13 +261,14 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
           // it back in the queue and wait, so a long batch finishes late rather
           // than half-done.
           const daily = err.quotaScope === 'daily'
-          const wait = daily ? null : (err.retryAfter ?? 60)
-          await updatePending(next.id, { status: 'queued' })
+          const wait = daily ? null : Math.max(1, err.retryAfter ?? 60)
+          const status = daily ? 'failed' : 'queued'
+          if (!await updatePending(next.id, { status, error: err.message })) setDurable(false)
           patch(next.id, { status: daily ? 'failed' : 'paused', error: err.message })
           setQuotaNote({ daily, message: err.message, until: wait ? Date.now() + wait * 1000 : null })
           if (wait) setPausedUntil(Date.now() + wait * 1000)
         } else {
-          await updatePending(next.id, { status: 'failed', error: err.message })
+          if (!await updatePending(next.id, { status: 'failed', error: err.message })) setDurable(false)
           patch(next.id, { status: 'failed', error: err.message, dataUrl: next.dataUrl })
         }
       } finally {
@@ -262,15 +297,20 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
     return () => clearTimeout(timer)
   }, [pausedUntil])
 
-  const retry = (id) =>
+  const retry = (id) => {
+    setQuotaNote(null)
     setItems((current) =>
       current.map((i) => (i.id === id ? { ...i, status: 'queued', error: null } : i)),
     )
+  }
 
   const remove = async (id) => {
-    await deletePending(id)
+    setQuotaNote(null)
+    if (!await deletePending(id)) setDurable(false)
     setItems((current) => current.filter((i) => i.id !== id))
   }
+
+  if (!ready) return <p role="status">Checking for unfinished scans…</p>
 
   const waiting = items.filter((i) => i.status !== 'saved').length
 
@@ -280,15 +320,14 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
 
       {restored > 0 ? (
         <p className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-muted">
-          Picked up {restored} {restored === 1 ? 'page' : 'pages'} from last time — carrying on where
-          you left off.
+          Picked up {restored} {restored === 1 ? 'page' : 'pages'} from last time.
         </p>
       ) : null}
 
       {!durable ? (
         <p className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-sm text-warn-text">
-          This browser will not let the app store pages offline, so a reload will lose anything not
-          yet read. Scanning still works.
+          Device storage is unavailable or full. Keep this screen open and retain your originals
+          until you confirm every page in the service log.
         </p>
       ) : null}
 
@@ -304,7 +343,7 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
         >
           {quotaNote.message}
           {quotaNote.daily
-            ? ' Your pages are saved on this device — come back and they will pick up where they stopped.'
+            ? ' Retry when your daily limit resets.'
             : ' Holding the queue for a moment.'}
         </p>
       ) : null}
@@ -354,6 +393,7 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
 
           <input
             ref={fileInputRef}
+            aria-label="Receipt photos"
             type="file"
             accept="image/*"
             multiple
@@ -365,8 +405,14 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
         </div>
       )}
 
+      {items.some((i) => i.status === 'failed') ? (
+        <p role="alert" className="text-sm text-bad-text">
+          Scanning paused. Retry the failed page or discard it to continue.
+        </p>
+      ) : null}
+
       {items.length > 0 ? (
-        <ul className="flex flex-col gap-2">
+        <ul aria-live="polite" className="flex flex-col gap-2">
           {items.map((item) => (
             <QueueRow key={item.id} item={item} onRetry={retry} onRemove={remove} />
           ))}
@@ -408,7 +454,7 @@ function QueueRow({ item, onRetry, onRemove }) {
       <div className="min-w-0 flex-1">
         <p
           className={cn(
-            'flex items-center gap-1.5 text-sm font-medium',
+            'flex flex-wrap items-center gap-1.5 text-sm font-medium',
             failed ? 'text-bad-text' : saved ? 'text-ok-text' : paused ? 'text-warn-text' : 'text-fg',
           )}
         >

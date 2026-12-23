@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   listRuleOverrides,
@@ -27,8 +27,9 @@ export function useGarage() {
     error: null,
   })
 
+  const request = useRef(0)
   const load = useCallback(async () => {
-    setState((s) => ({ ...s, error: null }))
+    const id = ++request.current
     try {
       const [vehicles, records, rules, overrides] = await Promise.all([
         listVehicles(),
@@ -36,15 +37,27 @@ export function useGarage() {
         listServiceRules(),
         listRuleOverrides(),
       ])
+      if (id !== request.current) return
       setState({ vehicles, records, rules, overrides, loading: false, error: null })
     } catch (err) {
-      setState((s) => ({ ...s, loading: false, error: err.message || 'Could not load your garage.' }))
+      if (id !== request.current) return
+      const message = !err.message || /failed to fetch|networkerror|load failed/i.test(err.message)
+        ? 'Could not reach your garage. Check your connection and try again.'
+        : err.message
+      setState((s) => ({ ...s, loading: false, error: message }))
     }
   }, [])
 
   useEffect(() => {
-    load()
+    let active = true
+    queueMicrotask(() => { if (active) load() })
+    return () => { active = false }
   }, [load])
 
-  return { ...state, refresh: load }
+  const refresh = useCallback(() => {
+    setState((s) => (s.error ? { ...s, loading: true, error: null } : s))
+    return load()
+  }, [load])
+
+  return { ...state, refresh }
 }

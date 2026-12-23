@@ -11,6 +11,7 @@
  * database — and so both apply to records already stored, with no migration.
  */
 import { toDate } from './dates.js'
+import { isQuoteOnly } from './serviceItems.js'
 import { numberOrNull } from './num.js'
 
 /**
@@ -74,6 +75,7 @@ export function groupIntoVisits(records = []) {
     // Total from the kept rows only. Summing before de-duplication would count
     // a line printed on both a detail page and a summary page twice.
     visit.cost = kept.reduce((total, record) => {
+      if (isQuoteOnly(record.service_type_raw)) return total
       const cost = numberOrNull(record.cost)
       return cost == null ? total : (total ?? 0) + cost
     }, null)
@@ -185,6 +187,7 @@ export function dedupeRecords(records = []) {
 
 function isSameLineItem(a, b) {
   if (a.service_type !== b.service_type) return false
+  if (isQuoteOnly(a.service_type_raw) !== isQuoteOnly(b.service_type_raw)) return false
 
   const aCost = numberOrNull(a.cost)
   const bCost = numberOrNull(b.cost)
@@ -194,7 +197,8 @@ function isSameLineItem(a, b) {
 
   if (a.service_type !== 'other') {
     const separateCharges = aDescription && bDescription && !sameDescription &&
-      aCost > 0 && bCost > 0 && aCost !== bCost
+      aCost > 0 && bCost > 0 && (aCost !== bCost ||
+        /\blabou?r\b/.test(aDescription) !== /\blabou?r\b/.test(bDescription))
     return !separateCharges
   }
 
@@ -240,7 +244,9 @@ export function summariseServiceCosts(records, now = new Date()) {
 /** How much a row actually tells us, used to pick which copy survives. */
 function informationScore(record) {
   return (
-    (record.cost != null ? 1 : 0) +
+    // A summary page may have a better header but omit the line charge.
+    // Prefer the priced copy over any combination of the five other fields.
+    (numberOrNull(record.cost) != null ? 6 : 0) +
     (record.measured_value != null ? 1 : 0) +
     (record.verdict ? 1 : 0) +
     (record.service_type_raw ? 1 : 0) +

@@ -14,6 +14,7 @@ import {
   BRAKE_ROTOR_KEYS,
   DEFAULT_ITEM_KEYS,
   VERDICTS,
+  isQuoteOnly,
   toCanonicalMeasurement,
 } from './serviceItems.js'
 
@@ -54,7 +55,9 @@ Field guidance:
 - vendor: the shop or dealership name.
 - total_cost: the invoice total, if printed.
 
-- line_items: one entry per distinct service PERFORMED or INSPECTED. A single visit usually produces several. Map each to the closest item_key from the allowed list.
+- line_items: one entry per distinct service or charge. Keep separate billed parts and labor. Never add a summary or subtotal as a second charge.
+  - work_status: "completed" for work actually performed or billed parts and labor, "inspection" for a check or measurement, "quote" for estimates, recommendations, deferred, declined or unapproved work. A checked fluid or filter is not a replacement. Separate actual inspection readings from quoted repairs. Never assign a proposed price to an inspection or count it in total_cost.
+  - A single visit usually produces several. Map each to the closest item_key from the allowed list.
   - Use "other" for anything with no matching key — wiper blades, alignment, diagnostics, labour-only lines, shop supplies, tire rotation — and keep the printed wording in "description".
   - "description" must always be the wording as printed, not your paraphrase.
   - cost: the price for that line alone, if itemised. Omit it when the line is part of a bundled price.
@@ -100,13 +103,14 @@ function responseSchema(itemKeys) {
           properties: {
             item_key: { type: 'string', enum: itemKeys },
             description: { type: 'string' },
+            work_status: { type: 'string', enum: ['completed', 'inspection', 'quote'] },
             cost: { type: 'number' },
             measured_value: { type: 'number' },
             measured_unit: { type: 'string', enum: ['32nds', 'mm', 'in'] },
             verdict: { type: 'string', enum: VERDICTS },
           },
-          required: ['item_key', 'description'],
-          propertyOrdering: ['item_key', 'description', 'cost', 'measured_value', 'measured_unit', 'verdict'],
+          required: ['item_key', 'description', 'work_status'],
+          propertyOrdering: ['item_key', 'description', 'work_status', 'cost', 'measured_value', 'measured_unit', 'verdict'],
         },
       },
       raw_text: { type: 'string' },
@@ -170,7 +174,7 @@ export function describeQuota(parsedBody, fallbackMessage) {
   if (Array.isArray(details)) {
     for (const detail of details) {
       const match = /^([\d.]+)s$/.exec(detail?.retryDelay ?? '')
-      if (match) retryAfter = Math.ceil(Number(match[1]))
+      if (match && Number(match[1]) > 0) retryAfter = Math.ceil(Number(match[1]))
     }
   }
 
@@ -245,10 +249,11 @@ export async function extractReceipt({ image, mimeType, itemKeys } = {}) {
       }),
     }
     response = await fetch(`${API_BASE}/${model}:generateContent`, request)
-    // Try the alternate model once on capacity errors. Both attempts share
+    // Retry once on capacity errors, backing off if already on the fallback. Both attempts share
     // the same deadline, and quota errors still go back to the upload queue.
-    if (response.status === 503 && model !== FALLBACK_MODEL) {
+    if (response.status === 503) {
       await response.body?.cancel()
+      if (model === FALLBACK_MODEL) await new Promise((resolve) => setTimeout(resolve, 1000))
       response = await fetch(`${API_BASE}/${FALLBACK_MODEL}:generateContent`, request)
     }
   } catch (err) {
@@ -257,24 +262,15 @@ export async function extractReceipt({ image, mimeType, itemKeys } = {}) {
         statusCode: 504,
       })
     }
-    throw err
+    throw Object.assign(new Error('Could not reach receipt scanning. Please retry.'), { statusCode: 502 })
   } finally {
     clearTimeout(timer)
   }
 
   if (!response.ok) {
-    const body = await response.text().catch(() => '')
-    let message = `Vision request failed (${response.status})`
-    let parsedBody = null
-    try {
-      parsedBody = JSON.parse(body)
-      if (parsedBody?.error?.message) message = parsedBody.error.message
-    } catch {
-      if (body) message = body.slice(0, 300)
-    }
-
     if (response.status === 429) {
-      const quota = describeQuota(parsedBody, message)
+      const parsedBody = await response.json().catch(() => null)
+      const quota = describeQuota(parsedBody, parsedBody?.error?.message)
       throw Object.assign(new Error(quota.message), {
         statusCode: 429,
         retryAfter: quota.retryAfter,
@@ -287,14 +283,17 @@ export async function extractReceipt({ image, mimeType, itemKeys } = {}) {
         statusCode: 502,
       })
     }
+    const message = response.status >= 500
+      ? 'Receipt scanning is temporarily unavailable. Please retry.'
+      : 'Receipt scanning rejected the request. Check the image and scanner configuration.'
     throw Object.assign(new Error(message), { statusCode: response.status >= 500 ? 502 : 400 })
   }
 
-  const payload = await response.json()
+  const payload = await response.json().catch(() => null)
 
   const blockReason = payload?.promptFeedback?.blockReason
   if (blockReason) {
-    throw Object.assign(new Error(`The vision service refused this image (${blockReason}).`), {
+    throw Object.assign(new Error('The vision service refused this image. Try a different photo.'), {
       statusCode: 422,
     })
   }
@@ -337,19 +336,28 @@ export function normaliseExtraction(raw, itemKeys = DEFAULT_ITEM_KEYS) {
 
   const lineItems = []
   for (const item of Array.isArray(raw?.line_items) ? raw.line_items : []) {
-    const key = allowed.has(item?.item_key) ? item.item_key : 'other'
+    let key = allowed.has(item?.item_key) ? item.item_key : 'other'
     const description = typeof item?.description === 'string' ? item.description.trim() : null
 
+    const quoteLabel = isQuoteOnly(description)
+    const quote = item?.work_status === 'quote' || quoteLabel
+    const measurement = toCanonicalMeasurement(item?.measured_value, item?.measured_unit, key)
+    const verdict = BRAKE_ROTOR_KEYS.includes(key) && VERDICTS.includes(item?.verdict) ? item.verdict : null
+    // Only actual measurements and rotor verdicts can update a maintenance
+    // rule from an inspection. Preserve all other checks and quotes as notes.
+    if ((quote || item?.work_status === 'inspection') && measurement == null && !verdict) {
+      key = 'other'
+    }
     lineItems.push({
       item_key: key,
-      description: description || null,
-      cost: positiveNumber(item?.cost),
-      measured_value: toCanonicalMeasurement(item?.measured_value, item?.measured_unit, key),
+      description: quote && !quoteLabel ? 'Quote: ' + (description || item.item_key) : description || null,
+      cost: quote ? null : positiveNumber(item?.cost),
+      measured_value: measurement,
       measured_raw:
         item?.measured_value != null
           ? `${item.measured_value}${item.measured_unit ? ` ${item.measured_unit}` : ''}`
           : null,
-      verdict: BRAKE_ROTOR_KEYS.includes(key) && VERDICTS.includes(item?.verdict) ? item.verdict : null,
+      verdict,
     })
   }
 
@@ -375,12 +383,14 @@ function clamp(n, lo, hi) {
 }
 
 function positiveNumber(value) {
-  const n = typeof value === 'string' ? Number(value.replace(/[^0-9.-]/g, '')) : value
+  const cleaned = typeof value === 'string' ? value.trim().replace(/^\$\s*/, '').replaceAll(',', '') : value
+  const n = typeof cleaned === 'string' && cleaned ? Number(cleaned) : cleaned
   return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null
 }
 
 function positiveInteger(value) {
-  const n = typeof value === 'string' ? Number(value.replace(/[^0-9]/g, '')) : value
+  const cleaned = typeof value === 'string' ? value.trim().replace(/\s*(?:mi|miles)$/i, '').replaceAll(',', '') : value
+  const n = typeof cleaned === 'string' && /^\d+$/.test(cleaned) ? Number(cleaned) : cleaned
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return null
   // Past this an odometer reading is a misread, not a mileage.
   return n > 2_000_000 ? null : Math.round(n)
