@@ -35,6 +35,7 @@ function VehicleDialogForm({ open, onOpenChange, vehicle, onSaved, onDeleted }) 
 
   async function onSubmit(event) {
     event.preventDefault()
+    if (confirmingDelete || busy) return
     setError(null)
     setBusy(true)
 
@@ -61,6 +62,7 @@ function VehicleDialogForm({ open, onOpenChange, vehicle, onSaved, onDeleted }) 
   async function onDelete() {
     // Deleting a vehicle cascades to its whole service history, so it asks once.
     if (!confirmingDelete) {
+      setError(null)
       setConfirmingDelete(true)
       return
     }
@@ -82,13 +84,25 @@ function VehicleDialogForm({ open, onOpenChange, vehicle, onSaved, onDeleted }) 
       onOpenChange={(next) => {
         if (!busy) onOpenChange(next)
       }}
-      title={vehicle ? 'Edit vehicle' : 'Add a vehicle'}
+      title={confirmingDelete ? 'Delete vehicle?' : vehicle ? 'Edit vehicle' : 'Add a vehicle'}
       description={vehicle ? undefined : 'Only the nickname is required — the rest can wait.'}
-      footer={
+      footer={confirmingDelete ? (
+        <>
+          <Button variant="secondary" disabled={busy} onClick={() => {
+            setError(null)
+            setConfirmingDelete(false)
+          }}>
+            Keep vehicle
+          </Button>
+          <Button variant="danger" onClick={onDelete} loading={busy}>
+            Delete vehicle
+          </Button>
+        </>
+      ) : (
         <>
           {vehicle ? (
             <Button variant="danger" onClick={onDelete} disabled={busy} className="mr-auto">
-              {confirmingDelete ? 'Delete everything?' : 'Delete'}
+              Delete
             </Button>
           ) : null}
           <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
@@ -98,15 +112,21 @@ function VehicleDialogForm({ open, onOpenChange, vehicle, onSaved, onDeleted }) 
             {vehicle ? 'Save' : 'Add vehicle'}
           </Button>
         </>
-      }
+      )}
     >
-      <form id="vehicle-form" onSubmit={onSubmit} className="flex flex-col gap-4 pb-4">
+      {confirmingDelete && (
+        <div role="alert">
+          <p>Deleting <strong>{vehicle.nickname}</strong> permanently removes its entire service history. This cannot be undone.</p>
+          <ErrorNote>{error}</ErrorNote>
+        </div>
+      )}
+      <form hidden={confirmingDelete} id="vehicle-form" onSubmit={onSubmit} className="flex flex-col gap-4 pb-4">
         <Field label="Nickname">
           {({ id }) => (
             <Input
               id={id}
               required
-              autoFocus={!vehicle}
+              data-initial-focus={!vehicle || undefined}
               value={form.nickname}
               onChange={set('nickname')}
               placeholder="The Civic"
@@ -137,13 +157,6 @@ function VehicleDialogForm({ open, onOpenChange, vehicle, onSaved, onDeleted }) 
             />
           )}
         </Field>
-
-        {confirmingDelete ? (
-          <p className="rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-sm text-bad-text">
-            This removes the vehicle and every service record attached to it. Press delete again to
-            confirm.
-          </p>
-        ) : null}
 
         <ErrorNote>{error}</ErrorNote>
       </form>

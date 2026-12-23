@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { ChevronDown, Pencil, Search } from 'lucide-react'
 
 import { formatDay } from '../lib/dates.js'
-import { formatCurrency, formatMiles } from '../lib/format.js'
+import { isQuoteOnly } from '../lib/serviceItems.js'
+import { formatCurrency, formatMiles, titleCase } from '../lib/format.js'
 import { formatMeasurement } from '../lib/flagging.js'
 import { groupIntoVisits } from '../lib/visits.js'
 import { cn } from '../lib/cn.js'
@@ -24,7 +25,7 @@ export function ServiceLogTable({ records, rules, onEdit, onEditVisit }) {
   const [query, setQuery] = useState('')
   const [item, setItem] = useState('all')
   const [expanded, setExpanded] = useState(false)
-  const [openVisits, setOpenVisits] = useState(() => new Set())
+  const [toggledVisits, setToggledVisits] = useState(() => new Set())
 
   const names = useMemo(
     () => Object.fromEntries(rules.map((r) => [r.item_key, r.display_name])),
@@ -42,38 +43,36 @@ export function ServiceLogTable({ records, rules, onEdit, onEditVisit }) {
   const presentItems = useMemo(() => {
     const keys = [...new Set(records.map((r) => r.service_type))]
     return keys
-      .map((key) => ({ key, name: names[key] ?? key }))
+      .map((key) => ({ key, name: names[key] ?? titleCase(key) }))
       .sort((a, b) => a.name.localeCompare(b.name))
   }, [records, names])
 
-  // Filtering happens on records, then visits are rebuilt from what survives,
-  // so searching "brakes" shows the visits where brakes were touched with just
-  // those lines under them.
+  // Filter whole visits so searching for one charge never changes the
+  // displayed total or the records targeted by Edit visit.
+  const allVisits = useMemo(() => groupIntoVisits(records), [records])
+  const filtering = query.trim() !== '' || item !== 'all'
   const visits = useMemo(() => {
+    if (!filtering) return allVisits
     const q = query.trim().toLowerCase()
-    const matching = records.filter((record) => {
+    function matches(record) {
       if (item !== 'all' && record.service_type !== item) return false
-      if (!q) return true
-      return [
-        names[record.service_type],
+      return !q || [
+        names[record.service_type] ?? titleCase(record.service_type),
         record.service_type_raw,
         record.vendor,
         record.raw_notes,
         record.service_date,
         record.mileage_at_service,
-      ]
-        .filter(Boolean)
-        .some((field) => String(field).toLowerCase().includes(q))
-    })
-    return groupIntoVisits(matching)
-  }, [records, query, item, names])
+      ].some((field) => field != null && String(field).toLowerCase().includes(q))
+    }
+    return allVisits.filter((visit) => visit.records.some(matches) || visit.duplicates.some(matches))
+  }, [allVisits, filtering, query, item, names])
 
-  const filtering = query.trim() !== '' || item !== 'all'
   const visible = expanded || filtering ? visits : visits.slice(0, COLLAPSED_VISITS)
   const hidden = visits.length - visible.length
 
   function toggleVisit(key) {
-    setOpenVisits((current) => {
+    setToggledVisits((current) => {
       const next = new Set(current)
       if (next.has(key)) next.delete(key)
       else next.add(key)
@@ -95,19 +94,19 @@ export function ServiceLogTable({ records, rules, onEdit, onEditVisit }) {
           <Input
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setToggledVisits(new Set()) }}
             placeholder="Search records"
             aria-label="Search service records"
-            className="py-2 pl-9 text-sm"
+            className="min-h-11 pl-9"
           />
         </div>
 
         {presentItems.length > 1 ? (
           <Select
             value={item}
-            onChange={(e) => setItem(e.target.value)}
+            onChange={(e) => { setItem(e.target.value); setToggledVisits(new Set()) }}
             aria-label="Filter by service"
-            className="py-2 text-sm sm:w-44"
+            className="min-h-11 min-w-0 sm:w-44"
           >
             <option value="all">All services</option>
             {presentItems.map((entry) => (
@@ -119,9 +118,13 @@ export function ServiceLogTable({ records, rules, onEdit, onEditVisit }) {
         ) : null}
       </div>
 
-      {visits.length === 0 ? (
-        <p className="px-4 py-6 text-sm text-muted">Nothing matches that search.</p>
-      ) : (
+      {filtering ? (
+        <p role="status" className="border-b border-line px-4 py-2 text-sm text-muted">
+          {visits.length ? 'Showing full visits with matching records.' : 'No matching visits.'}
+        </p>
+      ) : null}
+
+      {visits.length > 0 && (
         <ul className="divide-y divide-line">
           {visible.map((visit) => (
             <VisitRow
@@ -129,7 +132,7 @@ export function ServiceLogTable({ records, rules, onEdit, onEditVisit }) {
               visit={visit}
               names={names}
               units={units}
-              open={openVisits.has(visit.key) || filtering}
+              open={toggledVisits.has(visit.key) !== filtering}
               onToggle={() => toggleVisit(visit.key)}
               onEdit={onEdit}
               onEditVisit={onEditVisit}
@@ -156,84 +159,80 @@ function VisitRow({ visit, names, units, open, onToggle, onEdit, onEditVisit }) 
 
   return (
     <li>
-      <div className="group flex items-start transition-colors hover:bg-surface-raised">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        className="flex min-w-0 flex-1 items-start gap-3 py-3 pr-2 pl-4 text-left"
-      >
-        <div className="min-w-0 flex-1">
-          <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
-            <span className="font-medium text-fg">
-              {visit.date ? formatDay(visit.date) : 'Undated'}
+      <div className="flex items-start hover:bg-surface-raised">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-start gap-2 py-3 pl-3 text-left wrap-anywhere"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap justify-between gap-x-2 font-medium text-fg tnum">
+              <span>{visit.date ? formatDay(visit.date) : 'Undated'}</span>
+              {visit.cost != null ? <span>{formatCurrency(visit.cost)}</span> : null}
             </span>
-            {visit.vendor ? <span className="truncate text-muted">{visit.vendor}</span> : null}
-          </p>
-          <p className="mt-0.5 text-xs text-muted tnum">
-            {[
-              `${count} ${count === 1 ? 'item' : 'items'}`,
-              visit.mileage != null ? `${formatMiles(visit.mileage)} mi` : null,
-              visit.cost != null ? formatCurrency(visit.cost) : null,
-              // Rows the same visit stated twice across its pages, hidden here
-              // but worth saying so the count is not a mystery.
-              visit.duplicates?.length
-                ? `${visit.duplicates.length} repeated ${visit.duplicates.length === 1 ? 'row' : 'rows'} hidden`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-        </div>
-
-        <ChevronDown
-          size={16}
-          aria-hidden="true"
-          className={cn('mt-1 shrink-0 text-muted transition-transform', open && 'rotate-180')}
-        />
-      </button>
-
-      <button
-        type="button"
-        onClick={() => onEditVisit?.(visit)}
-        aria-label={`Edit this visit${visit.date ? ` on ${formatDay(visit.date)}` : ''}`}
-        className="mt-2 mr-2 shrink-0 rounded-lg p-2 text-muted transition-colors hover:text-fg"
-      >
-        <Pencil size={15} aria-hidden="true" />
-      </button>
+            {visit.vendor ? <span className="block text-sm text-fg">{visit.vendor}</span> : null}
+            <span className="mt-1 block text-sm text-muted tnum">
+              {count} {count === 1 ? 'item' : 'items'}
+              {visit.mileage != null ? ' · ' + formatMiles(visit.mileage) + ' mi' : ''}
+            </span>
+            {visit.duplicates.length > 0 ? (
+              <span className="block text-xs text-muted">
+                {visit.duplicates.length} repeated {visit.duplicates.length === 1 ? 'row' : 'rows'} hidden
+              </span>
+            ) : null}
+          </span>
+          <ChevronDown
+            size={18}
+            aria-hidden="true"
+            className={cn('mt-1 shrink-0 text-muted transition-transform', open && 'rotate-180')}
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => onEditVisit?.(visit)}
+          aria-label={['Edit this visit', visit.date ? formatDay(visit.date) : 'Undated', visit.vendor].filter(Boolean).join(', ')}
+          className="mt-0.5 flex size-11 shrink-0 items-center justify-center rounded-lg text-muted hover:text-fg"
+        >
+          <Pencil size={17} aria-hidden="true" />
+        </button>
       </div>
 
       {open ? (
-        <ul className="border-t border-line bg-surface-raised/40">
+        <ul className="divide-y divide-line border-t border-line bg-surface-raised/40">
           {visit.records.map((record) => {
-            const name = names[record.service_type] ?? record.service_type
-            const subtitle =
-              record.service_type_raw && record.service_type_raw !== name
-                ? record.service_type_raw
-                : null
+            const name = names[record.service_type] ?? titleCase(record.service_type)
+            const quote = isQuoteOnly(record.service_type_raw)
+            const reading = record.measured_value != null
+              ? formatMeasurement(Number(record.measured_value), units[record.service_type])
+              : titleCase(record.verdict)
+            const description = record.service_type_raw || name
+            const status = quote ? 'Quote · Excluded from costs' : reading ? 'Reading' : 'Service'
 
             return (
               <li key={record.id}>
                 <button
                   type="button"
                   onClick={() => onEdit?.(record)}
-                  className="flex w-full items-baseline gap-3 py-2 pr-4 pl-8 text-left text-sm transition-colors hover:bg-surface-raised"
+                  className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2.5 text-left text-sm wrap-anywhere hover:bg-surface-raised"
                 >
-                  <span className="min-w-0 flex-1">
-                    <span className="text-fg">{name}</span>
-                    {subtitle ? (
-                      <span className="block truncate text-xs text-muted">{subtitle}</span>
+                  <span className="sr-only">Edit record</span>
+                  <span className="min-w-0 flex-[1_1_8rem]">
+                    <span className={cn('block text-xs font-medium', quote ? 'text-warn-text' : 'text-muted')}>
+                      {status}
+                    </span>
+                    <span className="block font-medium text-fg">{description}</span>
+                    {description !== name && record.service_type !== 'other' ? (
+                      <span className="block text-muted">{name}</span>
                     ) : null}
                   </span>
-                  <span className="shrink-0 text-xs text-muted tnum">
-                    {[
-                      record.measured_value != null
-                        ? formatMeasurement(Number(record.measured_value), units[record.service_type])
-                        : null,
-                      record.cost != null ? formatCurrency(record.cost) : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                  <span className="text-right font-medium text-fg tnum">
+                    {reading ? <span className="block">{reading}</span> : null}
+                    {record.cost != null ? (
+                      <span className={quote ? 'text-muted' : ''}>
+                        {quote ? 'Quoted ' : ''}{formatCurrency(record.cost)}
+                      </span>
+                    ) : null}
                   </span>
                 </button>
               </li>

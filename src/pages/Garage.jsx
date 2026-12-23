@@ -15,31 +15,33 @@ export default function Garage() {
 
   // Computed from the same data the detail page uses, so a card can never
   // disagree with the list behind it.
-  const summaries = useMemo(() => {
-    if (loading || rules.length === 0) return {}
+  const cards = useMemo(() => {
+    if (loading) return []
     const now = new Date()
-    return Object.fromEntries(
-      vehicles.map((vehicle) => [
-        vehicle.id,
-        buildFlags({
-          vehicle,
-          records: records.filter((r) => r.vehicle_id === vehicle.id),
-          rules,
-          overrides: overrides.filter((o) => o.vehicle_id === vehicle.id),
-          now,
-        }).summary,
-      ]),
+    return vehicles.map((vehicle) => {
+      const history = records.filter((r) => r.vehicle_id === vehicle.id)
+      const result = buildFlags({
+        vehicle,
+        records: history,
+        rules,
+        overrides: overrides.filter((o) => o.vehicle_id === vehicle.id),
+        now,
+      })
+      return { vehicle, records: history, result }
+    }).sort((a, b) =>
+      b.result.summary.red - a.result.summary.red ||
+      b.result.summary.yellow - a.result.summary.yellow,
     )
   }, [vehicles, records, rules, overrides, loading])
 
   return (
     <AppShell>
-      <div className="mb-5 flex items-center justify-between gap-3">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-display text-2xl font-bold tracking-tight text-fg">Garage</h1>
         {vehicles.length > 0 ? (
           <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
             <Plus size={16} aria-hidden="true" />
-            Add
+            Add vehicle
           </Button>
         ) : null}
       </div>
@@ -63,12 +65,9 @@ export default function Garage() {
           }
         />
       ) : (
-        /* A vertical stack, not a grid. This is a personal tool for one to
-           three cars, not a fleet dashboard, and density would be the wrong
-           thing to optimise for. */
         <ul className="flex flex-col gap-3">
-          {vehicles.map((vehicle) => (
-            <VehicleCard key={vehicle.id} vehicle={vehicle} summary={summaries[vehicle.id]} />
+          {cards.map((card) => (
+            <VehicleCard key={card.vehicle.id} {...card} />
           ))}
         </ul>
       )}

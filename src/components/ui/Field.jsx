@@ -3,9 +3,9 @@ import { useId } from 'react'
 import { cn } from '../../lib/cn.js'
 
 const CONTROL = cn(
-  'w-full rounded-lg bg-surface text-fg border border-line-strong',
-  'px-3 py-2.5 text-base placeholder:text-muted/70',
-  'transition-colors focus:border-accent focus:outline-none',
+  'min-w-0 w-full rounded-lg bg-surface text-fg border border-line-strong',
+  'px-3 py-2.5 text-base placeholder:text-muted',
+  'transition-colors focus:border-accent focus-visible:outline-accent',
   'disabled:opacity-60',
 )
 
@@ -16,7 +16,7 @@ export function Field({ label, hint, error, children, className, htmlFor }) {
   const describedBy = error ? `${id}-error` : hint ? `${id}-hint` : undefined
 
   return (
-    <div className={cn('flex flex-col gap-1.5', className)}>
+    <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
       {label ? (
         <label htmlFor={id} className="text-sm font-medium text-fg">
           {label}
@@ -26,7 +26,7 @@ export function Field({ label, hint, error, children, className, htmlFor }) {
       {typeof children === 'function' ? children({ id, describedBy }) : children}
 
       {error ? (
-        <p id={`${id}-error`} className="text-sm text-bad-text">
+        <p role="alert" id={`${id}-error`} className="text-sm text-bad-text">
           {error}
         </p>
       ) : hint ? (
@@ -58,7 +58,7 @@ export function Textarea({ className, rows = 3, ...props }) {
  */
 export function Select({ className, children, ...props }) {
   return (
-    <select className={cn(CONTROL, 'appearance-none pr-8', className)} {...props}>
+    <select className={cn(CONTROL, className)} {...props}>
       {children}
     </select>
   )

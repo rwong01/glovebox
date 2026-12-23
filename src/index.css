@@ -20,7 +20,7 @@
   --gb-surface: #ffffff;
   --gb-surface-raised: #f4f2f0;
   --gb-fg: #211d1b;
-  --gb-muted: #7a736c;
+  --gb-muted: #665f59;
   --gb-line: #e7e3df;
   --gb-line-strong: #d6d0ca;
 
@@ -34,7 +34,7 @@
   --gb-ok-soft: #eef4ef;
 
   --gb-warn: #b8862e;
-  --gb-warn-text: #8f6516;
+  --gb-warn-text: #79530d;
   --gb-warn-soft: #f8f1e2;
 
   --gb-bad: #b3452e;
@@ -60,7 +60,7 @@
   --gb-accent-soft: #33211c;
 
   --gb-ok: #5fa36e;
-  --gb-ok-text: #5fa36e;
+  --gb-ok-text: #78b785;
   --gb-ok-soft: #1c2a20;
 
   --gb-warn: #d9a340;
@@ -68,7 +68,7 @@
   --gb-warn-soft: #2e2618;
 
   --gb-bad: #e0684a;
-  --gb-bad-text: #e0684a;
+  --gb-bad-text: #f88769;
   --gb-bad-soft: #33211c;
 
   --gb-ring: #d9694a;
@@ -113,11 +113,15 @@
   html {
     background-color: var(--gb-bg);
     -webkit-text-size-adjust: 100%;
+    scroll-padding-top: calc(4rem + env(safe-area-inset-top));
+    scroll-padding-bottom: max(1rem, env(safe-area-inset-bottom));
   }
 
   body {
     background-color: var(--gb-bg);
     color: var(--gb-fg);
+    overflow-wrap: anywhere;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
     font-family: var(--font-sans);
     /* Kill the iOS tap flash — the app is mobile-first and it reads as a bug. */
     -webkit-tap-highlight-color: transparent;

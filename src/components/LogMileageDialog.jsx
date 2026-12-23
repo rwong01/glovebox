@@ -67,7 +67,7 @@ function LogMileageForm({ open, onOpenChange, vehicleId, onSaved }) {
         if (!busy) onOpenChange(next)
       }}
       title="Log a mileage reading"
-      description="Just the odometer — this calibrates your driving pace so the flag list can tell what's likely due since your last service."
+      description="A dated reading helps estimate when your next service is due."
       footer={
         <>
           <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
@@ -80,7 +80,7 @@ function LogMileageForm({ open, onOpenChange, vehicleId, onSaved }) {
       }
     >
       <form id="log-mileage" onSubmit={onSubmit} className="flex flex-col gap-4 pb-4">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid sm:grid-cols-2 gap-3">
           <Field label="Date">
             {({ id }) => (
               <Input
@@ -92,11 +92,11 @@ function LogMileageForm({ open, onOpenChange, vehicleId, onSaved }) {
               />
             )}
           </Field>
-          <Field label="Odometer">
+          <Field label="Odometer (miles)">
             {({ id }) => (
               <Input
                 id={id}
-                autoFocus
+                data-initial-focus
                 type="number"
                 inputMode="numeric"
                 min={0}

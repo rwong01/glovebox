@@ -10,10 +10,10 @@ const VARIANTS = {
 // Every size clears the 44px touch target on the smallest screens; this is a
 // phone-first app and the buttons sit near the bottom of the viewport.
 const SIZES = {
-  sm: 'h-9 px-3 text-sm gap-1.5',
-  md: 'h-11 px-4 text-sm gap-2',
-  lg: 'h-12 px-5 text-base gap-2',
-  icon: 'h-10 w-10 justify-center',
+  sm: 'min-h-11 px-3 py-2 text-sm gap-1.5',
+  md: 'min-h-11 px-4 py-2 text-sm gap-2',
+  lg: 'min-h-12 px-5 py-2 text-base gap-2',
+  icon: 'size-11 shrink-0 justify-center',
 }
 
 /**
@@ -39,7 +39,7 @@ export function Button({
       aria-disabled={!isButton && (disabled || loading) ? true : undefined}
       aria-busy={loading || undefined}
       className={cn(
-        'inline-flex items-center rounded-lg font-medium transition-colors select-none',
+        'inline-flex items-center justify-center rounded-lg text-center font-medium transition-colors select-none',
         'disabled:opacity-50 disabled:pointer-events-none',
         VARIANTS[variant] ?? VARIANTS.primary,
         SIZES[size] ?? SIZES.md,

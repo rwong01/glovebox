@@ -24,11 +24,11 @@ const BAR = {
   [STATUS.UNKNOWN]: 'bg-line-strong',
 }
 
-const SPOKEN = {
-  [STATUS.RED]: 'Needs attention',
+const LABEL = {
+  [STATUS.RED]: 'Check now',
   [STATUS.YELLOW]: 'Coming up',
   [STATUS.GREEN]: 'Fine',
-  [STATUS.UNKNOWN]: 'No record',
+  [STATUS.UNKNOWN]: 'Untracked',
 }
 
 export function FlagItem({ flag }) {
@@ -39,9 +39,17 @@ export function FlagItem({ flag }) {
   const content = (
     <>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex items-center gap-1.5">
+        <span className="flex flex-wrap items-center gap-1.5">
           <span className="font-medium text-fg">{flag.displayName}</span>
-          <span className="sr-only">— {SPOKEN[flag.status]}.</span>
+          <span className={cn(
+            'rounded px-1.5 py-0.5 text-xs font-semibold',
+            flag.status === STATUS.RED && 'bg-bad-soft text-bad-text',
+            flag.status === STATUS.YELLOW && 'bg-warn-soft text-warn-text',
+            flag.status === STATUS.GREEN && 'bg-ok-soft text-ok-text',
+            flag.status === STATUS.UNKNOWN && 'bg-surface-raised text-muted',
+          )}>
+            {LABEL[flag.status]}
+          </span>
           {flag.isCustomised ? (
             <span
               title="Using a custom interval for this vehicle"
@@ -56,7 +64,7 @@ export function FlagItem({ flag }) {
 
         {open
           ? extra.map((line) => (
-              <span key={line} className="mt-1.5 text-sm leading-snug text-muted/85">
+              <span key={line} className="mt-1.5 text-sm leading-snug text-muted">
                 {line}
               </span>
             ))
@@ -73,7 +81,7 @@ export function FlagItem({ flag }) {
     </>
   )
 
-  const inner = 'flex w-full items-start gap-3 py-3 pl-4 pr-3 text-left'
+  const inner = 'flex w-full items-start gap-3 py-3 pl-4 pr-3 text-left [overflow-wrap:anywhere]'
 
   return (
     <li className="relative">
@@ -88,7 +96,7 @@ export function FlagItem({ flag }) {
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          className={cn(inner, 'transition-colors hover:bg-surface-raised')}
+          className={cn(inner, 'transition-colors hover:bg-surface-raised focus-visible:-outline-offset-2')}
         >
           {content}
         </button>
