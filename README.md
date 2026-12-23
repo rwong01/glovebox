@@ -146,6 +146,24 @@ Redirect URLs as described above.
 An internet connection is required to load the app, read or save records, and
 scan receipts. This installation does not queue offline changes.
 
+### Supabase free-tier activity check
+
+Vercel Cron calls `/api/keep-alive` once daily, around 09:00 UTC (Hobby timing
+can vary within the hour). Set a random `CRON_SECRET` of at least 32 characters
+in the Vercel production environment; Vercel supplies it as a bearer token.
+Requests without it fail closed. Redeploy after setting the secret.
+
+The check requests Supabase's REST API description using the existing public
+key. It does not read personal records, send email, or write anything. It is
+best-effort activity: Supabase may still pause free projects for low activity,
+and only Pro guarantees no inactivity pauses. See
+https://supabase.com/docs/guides/platform/going-into-prod.
+
+A 200 response means the API answered successfully; 502 means it is unavailable
+or still restoring. A scheduled check cannot unpause a project or repair its
+DNS. If an active project's hostname does not resolve, check the project URL
+and contact Supabase if restoration does not complete.
+
 ---
 
 ## How the flagging works
