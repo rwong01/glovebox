@@ -57,10 +57,11 @@ export default function Login() {
         <header className="mb-8">
           <h1 className="font-display text-3xl font-bold tracking-tight text-fg">Glovebox</h1>
           <p className="mt-1.5 text-muted">
-            Your car's service history, and what actually needs attention.
+            Track your service history and see what needs attention.
           </p>
         </header>
 
+        <h2 className="mb-4 font-display text-xl font-semibold">{MODES[mode].title}</h2>
         <form onSubmit={onSubmit} className="flex flex-col gap-4">
           <Field label="Email">
             {({ id }) => (
@@ -109,10 +110,10 @@ export default function Login() {
           </Button>
         </form>
 
-        <div className="mt-6 flex flex-col gap-2 text-sm">
+        <div className="mt-4 flex flex-col text-sm">
           <button
             type="button"
-            className="text-left text-muted underline-offset-4 transition-colors hover:text-fg hover:underline"
+            className="min-h-11 text-left text-muted underline-offset-4 transition-colors hover:text-fg hover:underline"
             onClick={() => {
               setMode(mode === 'magic' ? 'signin' : 'magic')
               setError(null)
@@ -125,7 +126,7 @@ export default function Login() {
           {mode !== 'magic' ? (
             <button
               type="button"
-              className="text-left text-muted underline-offset-4 transition-colors hover:text-fg hover:underline"
+              className="min-h-11 text-left text-muted underline-offset-4 transition-colors hover:text-fg hover:underline"
               onClick={() => {
                 setMode(mode === 'signup' ? 'signin' : 'signup')
                 setError(null)

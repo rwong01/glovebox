@@ -14,20 +14,31 @@ import { FlagItem } from './FlagItem.jsx'
  */
 export function FlagList({ result }) {
   const [showAll, setShowAll] = useState(false)
-  const { flags, pace, odometer } = result
+  const { flags, pace, odometer, summary } = result
 
   const attention = flags.filter(
     (f) => f.status === STATUS.RED || f.status === STATUS.YELLOW,
   )
   const rest = flags.filter((f) => f.status === STATUS.GREEN || f.status === STATUS.UNKNOWN)
   const visible = showAll ? flags : attention
+  const more = [
+    summary.green && `${summary.green} fine`,
+    summary.unknown && `${summary.unknown} untracked`,
+  ].filter(Boolean).join(' · ')
 
   return (
-    <section aria-label="Inspection">
+    <section aria-label="Maintenance">
+      <h2 className="mb-2 font-display text-lg font-semibold tracking-tight text-fg">
+        Maintenance
+      </h2>
       <Card className="overflow-hidden">
         {visible.length === 0 ? (
           <p className="px-4 py-6 text-sm text-muted">
-            Nothing needs attention right now.
+            {!flags.length
+              ? 'No maintenance checks enabled.'
+              : summary.green
+                ? 'No alerts for tracked items.'
+                : 'Add service dates or inspection readings to see maintenance alerts.'}
           </p>
         ) : (
           <ul className="divide-y divide-line">
@@ -40,17 +51,16 @@ export function FlagList({ result }) {
         {rest.length > 0 ? (
           <button
             type="button"
+            aria-expanded={showAll}
             onClick={() => setShowAll((v) => !v)}
-            className="w-full border-t border-line px-4 py-3 text-left text-sm text-muted transition-colors hover:bg-surface-raised hover:text-fg"
+            className="min-h-11 w-full focus-visible:-outline-offset-2 border-t border-line px-4 py-3 text-left text-sm text-muted transition-colors hover:bg-surface-raised hover:text-fg"
           >
-            {showAll
-              ? 'Hide items that are fine'
-              : `Show ${rest.length} more ${rest.length === 1 ? 'item' : 'items'} that are fine or untracked`}
+            {showAll ? 'Show alerts only' : `Show ${more}`}
           </button>
         ) : null}
       </Card>
 
-      <PaceNote pace={pace} odometer={odometer} />
+      {attention.length || summary.green ? <PaceNote pace={pace} odometer={odometer} /> : null}
     </section>
   )
 }

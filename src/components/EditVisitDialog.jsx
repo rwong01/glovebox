@@ -32,7 +32,7 @@ function EditVisitForm({ open, onOpenChange, visit, names, onSaved }) {
     vendor: visit.vendor ?? '',
   }))
   const [busy, setBusy] = useState(false)
-  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [removal, setRemoval] = useState(null)
   const [error, setError] = useState(null)
 
   // Every record in the visit, INCLUDING the repeated rows hidden from the log.
@@ -45,6 +45,7 @@ function EditVisitForm({ open, onOpenChange, visit, names, onSaved }) {
 
   async function onSubmit(event) {
     event.preventDefault()
+    if (busy || removal) return
     setError(null)
     setBusy(true)
     try {
@@ -62,32 +63,15 @@ function EditVisitForm({ open, onOpenChange, visit, names, onSaved }) {
     }
   }
 
-  async function onRemoveDuplicates() {
-    setBusy(true)
-    setError(null)
-    try {
-      await deleteServiceRecords(duplicates.map((r) => r.id))
-      onOpenChange(false)
-      onSaved?.()
-    } catch (err) {
-      setError(err.message || 'Could not remove the repeated rows.')
-      setBusy(false)
-    }
-  }
-
   async function onDelete() {
-    if (!confirmingDelete) {
-      setConfirmingDelete(true)
-      return
-    }
     setBusy(true)
     setError(null)
     try {
-      await deleteServiceRecords(ids)
+      await deleteServiceRecords(removal === 'duplicates' ? duplicates.map((r) => r.id) : ids)
       onOpenChange(false)
       onSaved?.()
     } catch (err) {
-      setError(err.message || 'Could not delete this visit.')
+      setError(err.message || 'Could not delete these records.')
       setBusy(false)
     }
   }
@@ -106,21 +90,38 @@ function EditVisitForm({ open, onOpenChange, visit, names, onSaved }) {
           : '.')
       }
       footer={
-        <>
-          <Button variant="danger" onClick={onDelete} disabled={busy} className="mr-auto">
-            {confirmingDelete ? `Delete all ${ids.length}?` : 'Delete visit'}
-          </Button>
-          <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
-            Cancel
-          </Button>
-          <Button form="edit-visit" type="submit" loading={busy}>
-            Save
-          </Button>
-        </>
+        removal ? (
+          <div className="w-full">
+            <p role="alert" className="mb-2 text-sm text-fg">
+              {removal === 'duplicates'
+                ? 'Permanently delete the hidden rows only?'
+                : 'Permanently delete this visit and all its records?'}
+            </p>
+            <div className="flex flex-wrap justify-between gap-2">
+              <Button variant="secondary" onClick={() => setRemoval(null)} disabled={busy}>Cancel</Button>
+              <Button variant="danger" onClick={onDelete} loading={busy}>
+                {removal === 'duplicates' ? 'Delete repeats' : 'Delete visit'}
+              </Button>
+            </div>
+            <ErrorNote>{error}</ErrorNote>
+          </div>
+        ) : (
+          <>
+            <Button variant="danger" onClick={() => setRemoval('visit')} disabled={busy} className="mr-auto">
+              Delete visit
+            </Button>
+            <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button form="edit-visit" type="submit" loading={busy}>
+              Save
+            </Button>
+          </>
+        )
       }
     >
       <form id="edit-visit" onSubmit={onSubmit} className="flex flex-col gap-4 pb-4">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <Field
             label="Date"
             hint={visit.date ? undefined : 'This visit has no date yet.'}
@@ -130,7 +131,7 @@ function EditVisitForm({ open, onOpenChange, visit, names, onSaved }) {
                 id={id}
                 aria-describedby={describedBy}
                 type="date"
-                autoFocus
+                data-initial-focus
                 value={form.service_date}
                 onChange={set('service_date')}
               />
@@ -169,7 +170,7 @@ function EditVisitForm({ open, onOpenChange, visit, names, onSaved }) {
               >
                 {names?.[record.service_type] ?? record.service_type}
                 {record.service_type_raw ? (
-                  <span className="block truncate text-xs text-muted/80">
+                  <span className="block text-sm text-fg wrap-anywhere">
                     {record.service_type_raw}
                   </span>
                 ) : null}
@@ -186,15 +187,13 @@ function EditVisitForm({ open, onOpenChange, visit, names, onSaved }) {
                 {duplicates.length} repeated {duplicates.length === 1 ? 'row' : 'rows'} hidden
               </p>
               <p className="mt-0.5 text-xs leading-relaxed text-muted">
-                The same work stated more than once across the pages of this invoice. They are
-                already left out of the list and the total; this deletes them for good.
+                Hidden rows are already excluded from totals. You can leave them on file.
               </p>
               <Button
-                size="sm"
                 variant="secondary"
                 className="mt-2"
-                disabled={busy}
-                onClick={onRemoveDuplicates}
+                disabled={busy || !!removal}
+                onClick={() => setRemoval('duplicates')}
               >
                 Remove repeated rows
               </Button>
@@ -202,13 +201,7 @@ function EditVisitForm({ open, onOpenChange, visit, names, onSaved }) {
           ) : null}
         </div>
 
-        {confirmingDelete ? (
-          <p className="rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-sm text-bad-text">
-            This removes all {ids.length} records from this visit. Press delete again to confirm.
-          </p>
-        ) : null}
-
-        <ErrorNote>{error}</ErrorNote>
+        {!removal && <ErrorNote>{error}</ErrorNote>}
       </form>
     </Dialog>
   )

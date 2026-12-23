@@ -18,21 +18,21 @@ export function AppShell({ children, className }) {
 
   return (
     <div className="flex min-h-dvh flex-col bg-bg">
-      <header className="sticky top-0 z-30 border-b border-line bg-bg/85 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-line pt-[env(safe-area-inset-top)] bg-bg/95 backdrop-blur-md">
         <div className="mx-auto flex h-14 w-full max-w-2xl items-center justify-between px-4 sm:px-6">
           <Link
             to="/"
-            className="rounded-md font-display text-lg font-bold tracking-tight text-fg"
+            className="inline-flex min-h-11 items-center rounded-md font-display text-lg font-bold tracking-tight text-fg"
           >
             Glovebox
           </Link>
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={toggle}
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="rounded-lg p-2.5 text-muted transition-colors hover:bg-surface-raised hover:text-fg"
+              className="grid size-11 place-items-center rounded-lg text-muted transition-colors hover:bg-surface-raised hover:text-fg"
             >
               {theme === 'dark' ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
             </button>
@@ -40,7 +40,7 @@ export function AppShell({ children, className }) {
               type="button"
               onClick={signOut}
               aria-label="Sign out"
-              className="rounded-lg p-2.5 text-muted transition-colors hover:bg-surface-raised hover:text-fg"
+              className="grid size-11 place-items-center rounded-lg text-muted transition-colors hover:bg-surface-raised hover:text-fg"
             >
               <LogOut size={18} aria-hidden="true" />
             </button>

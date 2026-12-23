@@ -13,7 +13,6 @@ export default function Upload() {
   const { vehicleId } = useParams()
   const { vehicles, rules, loading, error, refresh } = useGarage()
 
-  const [savedCount, setSavedCount] = useState(0)
   const [conflict, setConflict] = useState(null)
 
   const vehicle = vehicles.find((v) => v.id === vehicleId)
@@ -27,7 +26,6 @@ export default function Upload() {
   )
 
   const onSaved = useCallback((result) => {
-    setSavedCount((n) => n + 1)
     if (result.mileageConflict) setConflict(result.mileageConflict)
   }, [])
 
@@ -55,32 +53,24 @@ export default function Upload() {
     <AppShell>
       <Link
         to={`/vehicle/${vehicleId}`}
-        className="mb-4 -ml-1 inline-flex items-center gap-1.5 rounded-md py-1 text-sm text-muted transition-colors hover:text-fg"
+        className="mb-2 -ml-1 inline-flex min-h-11 max-w-full items-center [overflow-wrap:anywhere] gap-1.5 rounded-md py-1 text-sm text-muted transition-colors hover:text-fg"
       >
-        <ArrowLeft size={15} aria-hidden="true" />
+        <ArrowLeft className="shrink-0" size={16} aria-hidden="true" />
         {vehicle.nickname}
       </Link>
 
       <header className="mb-5">
         <h1 className="font-display text-2xl font-bold tracking-tight text-fg">Scan records</h1>
         <p className="mt-1 text-sm leading-relaxed text-muted">
-          One tap per receipt. Each one is checked for focus as you take it, then read and saved in
-          the background — keep shooting while it catches up.
+          Add one photo per page in invoice order. Pages save automatically to the service log.
         </p>
       </header>
 
-      <ReceiptUploader key={vehicle.id} vehicleId={vehicle.id} itemKeys={itemKeys} onSaved={onSaved} />
-
-      {savedCount > 0 ? (
-        <div className="mt-6 flex items-center justify-between gap-3 border-t border-line pt-5">
-          <p className="text-sm text-muted">
-            {savedCount} {savedCount === 1 ? 'page' : 'pages'} added.
-          </p>
-          <Button as={Link} to={`/vehicle/${vehicleId}`} variant="secondary">
-            Back to {vehicle.nickname}
-          </Button>
-        </div>
-      ) : null}
+      <ReceiptUploader key={vehicle.id} vehicleId={vehicle.id} itemKeys={itemKeys} onSaved={onSaved}>
+        <Button as={Link} to={`/vehicle/${vehicleId}#service-log`} className="justify-center">
+          View service log
+        </Button>
+      </ReceiptUploader>
 
       <MileageConflictDialog
         open={Boolean(conflict)}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, Check, ImageUp, Layers, RotateCcw, Trash2, X } from 'lucide-react'
+import { Camera, Check, ImageUp, RotateCcw, TriangleAlert } from 'lucide-react'
 
 import { extractReceipt, saveRecord } from '../lib/api.js'
 import {
@@ -24,10 +24,11 @@ import {
 import { assignPage } from '../lib/receiptGrouping.js'
 import { cn } from '../lib/cn.js'
 import { Button } from './ui/Button.jsx'
+import { Dialog } from './ui/Dialog.jsx'
 import { ErrorNote } from './ui/States.jsx'
 
 const STATUS_LABEL = {
-  queued: 'Waiting',
+  queued: 'Queued',
   reading: 'Reading…',
   saving: 'Saving…',
   saved: 'Saved',
@@ -63,7 +64,7 @@ function newId() {
  * Consecutive pages of one invoice are stitched back together: only the first
  * page carries the date, odometer and shop name, and the rest inherit them.
  */
-export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
+export function ReceiptUploader({ vehicleId, itemKeys, onSaved, children }) {
   const videoRef = useRef(null)
   const streamRef = useRef(null)
   const fileInputRef = useRef(null)
@@ -82,7 +83,10 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
   const [restored, setRestored] = useState(0)
   const [durable, setDurable] = useState(true)
   const [pausedUntil, setPausedUntil] = useState(null)
-  const [quotaNote, setQuotaNote] = useState(null)
+  const [picking, setPicking] = useState(null)
+  const [discardId, setDiscardId] = useState(null)
+  const discardOpen = useRef(false)
+  const [removing, setRemoving] = useState(false)
 
   const stopCamera = useCallback(() => {
     stopStream(streamRef.current)
@@ -115,7 +119,10 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
       if (!rows.length) return
       documentRef.current = rows[0].previous?.document
       groupIdRef.current = rows[0].previous?.receiptGroup
-      setItems(rows.map((row) => row.status === 'failed' ? row : { ...row, status: 'queued', error: null }))
+      if (rows[0].status === 'paused') setPausedUntil(rows[0].until)
+      setItems(rows.map((row) =>
+        ['failed', 'paused'].includes(row.status) ? row : { ...row, status: 'queued', error: null },
+      ))
       setRestored(rows.length)
     })()
     return () => {
@@ -164,8 +171,9 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
     // Persist first, queue second: a capture that never reaches storage is one
     // a crash would lose.
     const previous = { document: documentRef.current, receiptGroup: groupIdRef.current }
-    if (!await savePending({ ...shot, status: 'queued', previous })) setDurable(false)
-    setItems((current) => [...current, { ...shot, status: 'queued' }])
+    const persisted = await savePending({ ...shot, status: 'queued', previous })
+    if (!persisted) setDurable(false)
+    setItems((current) => [...current, { ...shot, status: 'queued', persisted }])
   }, [])
 
   function capture() {
@@ -188,7 +196,9 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
   async function onFilesPicked(event) {
     const files = [...(event.target.files ?? [])]
     event.target.value = '' // let the same file be picked again after a retry
-    for (const file of files) {
+    setCameraError(null)
+    for (const [index, file] of files.entries()) {
+      setPicking(`Preparing photo ${index + 1} of ${files.length}…`)
       try {
         // Picked files run the identical gate, but a poor one is queued anyway
         // with its warning attached. There is no "retake" available for a photo
@@ -196,9 +206,12 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
         // the record.
         await enqueue(prepare(await fileToCanvas(file)))
       } catch (err) {
-        setCameraError(err.message)
+        setCameraError((previous) =>
+          [previous, `Could not add ${file.name}. ${err.message}`].filter(Boolean).join(' '),
+        )
       }
     }
+    setPicking(null)
   }
 
   // --- background pipeline -------------------------------------------------
@@ -206,7 +219,7 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
   // would hit the vision API's rate limit and fail most of them.
   useEffect(() => {
     if (workingRef.current) return
-    if (pausedUntil) return
+    if (pausedUntil || discardId) return
 
     // Later pages may depend on this one's header, so never skip a failed page.
     const next = items.find((item) => item.status !== 'saved')
@@ -230,13 +243,15 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
             // Legacy captures could have non-UUID local keys.
             pageId: next.id.startsWith('p-') ? newId() : next.id,
           }
-          // Keep the exact same payload across network errors and reloads.
-          if (!await updatePending(next.id, { prepared })) setDurable(false)
         }
 
+        // A reload during a retry must resume this save, without showing the
+        // previous quota error or running OCR on the same image again.
+        const saving = { prepared, status: 'saving', error: null }
+        if (!await updatePending(next.id, saving)) setDurable(false)
         if (!mounted.current) return
         const { page, document, isNewDocument, receiptGroup, pageId } = prepared
-        patch(next.id, { status: 'saving', prepared })
+        patch(next.id, saving)
         const result = await saveRecord({
           vehicleId,
           pageId,
@@ -251,7 +266,6 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
           status: 'saved',
           dataUrl: null,
           prepared: null,
-          continuation: !isNewDocument,
           summary: describePage(page, isNewDocument),
         })
         onSaved?.({ extraction: page, ...result })
@@ -262,11 +276,14 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
           // than half-done.
           const daily = err.quotaScope === 'daily'
           const wait = daily ? null : Math.max(1, err.retryAfter ?? 60)
-          const status = daily ? 'failed' : 'queued'
-          if (!await updatePending(next.id, { status, error: err.message })) setDurable(false)
-          patch(next.id, { status: daily ? 'failed' : 'paused', error: err.message })
-          setQuotaNote({ daily, message: err.message, until: wait ? Date.now() + wait * 1000 : null })
-          if (wait) setPausedUntil(Date.now() + wait * 1000)
+          const status = daily ? 'failed' : 'paused'
+          const until = daily ? null : Date.now() + wait * 1000
+          const error = daily
+            ? 'Daily scan limit reached. Retry this page after the limit resets.'
+            : `Scan limit reached. Retrying automatically at ${new Date(until).toLocaleTimeString()}.`
+          if (!await updatePending(next.id, { status, error, until })) setDurable(false)
+          patch(next.id, { status, error })
+          setPausedUntil(until)
         } else {
           if (!await updatePending(next.id, { status: 'failed', error: err.message })) setDurable(false)
           patch(next.id, { status: 'failed', error: err.message, dataUrl: next.dataUrl })
@@ -277,45 +294,65 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
         setItems((current) => [...current])
       }
     })()
-  }, [items, itemKeys, vehicleId, onSaved, pausedUntil])
+  }, [items, itemKeys, vehicleId, onSaved, pausedUntil, discardId])
 
   // While paused, wait out the delay the API asked for, then let the pipeline
-  // pick the queue back up. A already-elapsed deadline still goes through the
+  // pick the queue back up. An already-elapsed deadline still goes through the
   // timer rather than setting state during the effect body.
   useEffect(() => {
-    if (!pausedUntil) return undefined
+    if (!pausedUntil || discardId) return undefined
     const timer = setTimeout(
       () => {
+        if (discardOpen.current) return
         setPausedUntil(null)
-        setQuotaNote(null)
         setItems((current) =>
-          current.map((i) => (i.status === 'paused' ? { ...i, status: 'queued' } : i)),
+          current.map((i) => (i.status === 'paused' ? { ...i, status: 'queued', error: null } : i)),
         )
       },
       Math.max(0, pausedUntil - Date.now()),
     )
     return () => clearTimeout(timer)
-  }, [pausedUntil])
+  }, [pausedUntil, discardId])
 
   const retry = (id) => {
-    setQuotaNote(null)
     setItems((current) =>
       current.map((i) => (i.id === id ? { ...i, status: 'queued', error: null } : i)),
     )
   }
 
-  const remove = async (id) => {
-    setQuotaNote(null)
-    if (!await deletePending(id)) setDurable(false)
-    setItems((current) => current.filter((i) => i.id !== id))
+  function confirmDiscard(id) {
+    // Block a timeout that fires between the click and the effect cleanup.
+    discardOpen.current = Boolean(id)
+    setDiscardId(id)
+  }
+
+  const remove = async (item) => {
+    setRemoving(true)
+    const removed = item.persisted === false || await deletePending(item.id)
+    if (!removed) {
+      setDurable(false)
+      const error = 'Could not discard this photo from device storage. Try discarding again or retry the scan.'
+      await updatePending(item.id, { status: 'failed', error })
+      setItems((current) => current.map((i) =>
+        i.id === item.id ? { ...i, status: 'failed', error } : i,
+      ))
+    } else {
+      setItems((current) => current.filter((i) => i.id !== item.id))
+    }
+    setRemoving(false)
+    confirmDiscard(null)
   }
 
   if (!ready) return <p role="status">Checking for unfinished scans…</p>
 
-  const waiting = items.filter((i) => i.status !== 'saved').length
+  const saved = items.filter((i) => i.status === 'saved').length
+  const current = items.findIndex((item) => item.status !== 'saved')
+  const active = items[current]
+  const complete = saved === items.length && !picking
+  const confirming = active?.id === discardId && ['failed', 'paused'].includes(active.status)
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 [overflow-wrap:anywhere]">
       <ErrorNote>{cameraError}</ErrorNote>
 
       {restored > 0 ? (
@@ -325,26 +362,9 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
       ) : null}
 
       {!durable ? (
-        <p className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-sm text-warn-text">
+        <p role="alert" className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-sm text-warn-text">
           Device storage is unavailable or full. Keep this screen open and retain your originals
           until you confirm every page in the service log.
-        </p>
-      ) : null}
-
-      {quotaNote ? (
-        <p
-          role="status"
-          className={cn(
-            'rounded-lg border px-3 py-2 text-sm',
-            quotaNote.daily
-              ? 'border-bad/30 bg-bad-soft text-bad-text'
-              : 'border-warn/30 bg-warn-soft text-warn-text',
-          )}
-        >
-          {quotaNote.message}
-          {quotaNote.daily
-            ? ' Retry when your daily limit resets.'
-            : ' Holding the queue for a moment.'}
         </p>
       ) : null}
 
@@ -357,67 +377,115 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
             playsInline
             muted
             autoPlay
-            className="aspect-[3/4] w-full object-cover"
+            className="max-h-[52dvh] w-full object-contain"
           />
-          <div className="flex items-center justify-between gap-3 bg-surface px-4 py-3">
-            <Button variant="ghost" size="sm" onClick={stopCamera}>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-surface p-3">
+            <Button variant="ghost" onClick={stopCamera}>
               Done
             </Button>
-            <Button size="lg" onClick={capture} className="px-8">
+            <Button size="lg" onClick={capture} className="flex-auto justify-center">
               <Camera size={18} aria-hidden="true" />
               Capture
             </Button>
-            <span className="w-14 text-right text-sm text-muted tnum">
-              {waiting > 0 ? waiting : ''}
-            </span>
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap gap-2">
           {isCameraSupported() ? (
-            <Button size="lg" onClick={openCamera} loading={starting} className="justify-center">
+            <Button
+              size="lg"
+              onClick={openCamera}
+              loading={starting}
+              disabled={Boolean(picking)}
+              className="flex-auto justify-center px-3"
+            >
               <Camera size={18} aria-hidden="true" />
-              {items.length > 0 ? 'Scan another' : 'Start scanning'}
+              Camera
             </Button>
           ) : null}
-
           <Button
             variant="secondary"
             size="lg"
-            className="justify-center"
+            disabled={Boolean(picking) || starting}
+            className="flex-auto justify-center px-3"
             onClick={() => fileInputRef.current?.click()}
           >
             <ImageUp size={18} aria-hidden="true" />
-            Upload photos instead
+            Choose photos
           </Button>
-
           <input
             ref={fileInputRef}
             aria-label="Receipt photos"
             type="file"
             accept="image/*"
             multiple
-            // On a phone without getUserMedia this still opens the camera.
-            capture={isCameraSupported() ? undefined : 'environment'}
-            className="sr-only"
+            hidden
             onChange={onFilesPicked}
           />
         </div>
       )}
 
-      {items.some((i) => i.status === 'failed') ? (
-        <p role="alert" className="text-sm text-bad-text">
-          Scanning paused. Retry the failed page or discard it to continue.
-        </p>
-      ) : null}
+      <div role="status" aria-atomic="true" className="empty:hidden">
+        {picking ? <p className="mb-2 text-sm text-muted">{picking}</p> : null}
+        {items.length > 0 ? (
+          <>
+            <div className="flex flex-wrap items-baseline justify-between gap-1">
+              <h2 className="font-display text-lg font-semibold">
+                {complete ? 'Scan complete' : active?.status === 'failed' || pausedUntil ? 'Scan paused' : 'Scan progress'}
+              </h2>
+              <span className="text-sm text-muted tnum">{saved} of {items.length} saved</span>
+            </div>
+            {active ? (
+              <span className="sr-only">
+                Page {current + 1}. {STATUS_LABEL[active.status]} {active.error}
+              </span>
+            ) : null}
+            <div className={cn('mt-2 flex', items.length <= 32 && 'gap-1')} aria-hidden="true">
+              {items.map(({ id, status }) => (
+                <span key={id} className={cn(
+                  'h-1.5 min-w-0 flex-1 rounded-full bg-line-strong',
+                  status === 'saved' && 'bg-ok',
+                  status === 'failed' && 'bg-bad',
+                  status === 'paused' && 'bg-warn',
+                )} />
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
 
       {items.length > 0 ? (
-        <ul aria-live="polite" className="flex flex-col gap-2">
-          {items.map((item) => (
-            <QueueRow key={item.id} item={item} onRetry={retry} onRemove={remove} />
-          ))}
-        </ul>
+        <>
+          <ol aria-label="Receipt pages" className="flex flex-col gap-3">
+            {items.map((item, index) => (
+              <QueueRow
+                key={item.id}
+                item={item}
+                number={index + 1}
+                onRetry={retry}
+                onDiscard={confirmDiscard}
+              />
+            ))}
+          </ol>
+          {complete ? children : null}
+        </>
       ) : null}
+
+      <Dialog
+        open={confirming}
+        onOpenChange={(open) => { if (!open && !removing) confirmDiscard(null) }}
+        title={`Discard page ${current + 1}?`}
+        description="This removes the photo from the queue. Saved records stay in your service log."
+      >
+        <div className="flex flex-wrap gap-2 pb-4">
+          <Button variant="secondary" className="flex-auto justify-center" disabled={removing} onClick={() => confirmDiscard(null)}>
+            Keep page
+          </Button>
+          <Button variant="danger" className="flex-auto justify-center" loading={removing} onClick={() => remove(active)}>
+            Discard page
+          </Button>
+        </div>
+      </Dialog>
     </div>
   )
 }
@@ -425,10 +493,10 @@ export function ReceiptUploader({ vehicleId, itemKeys, onSaved }) {
 function RetakePrompt({ shot, onRetake, onKeep }) {
   return (
     <div className="overflow-hidden rounded-xl border border-warn/40 bg-surface">
-      <img src={shot.thumb} alt="" className="aspect-[3/4] w-full object-cover" />
+      <img src={shot.thumb} alt="" className="max-h-[52dvh] w-full object-contain" />
       <div className="flex flex-col gap-3 px-4 py-3">
-        <p className="text-sm text-warn-text">{shot.quality.message}</p>
-        <div className="flex gap-2">
+        <p role="alert" className="text-sm text-warn-text">{shot.quality.message}</p>
+        <div className="flex flex-wrap gap-2">
           <Button onClick={onRetake} className="flex-1 justify-center">
             <RotateCcw size={16} aria-hidden="true" />
             Retake
@@ -442,66 +510,71 @@ function RetakePrompt({ shot, onRetake, onKeep }) {
   )
 }
 
-function QueueRow({ item, onRetry, onRemove }) {
+function QueueRow({ item, number, onRetry, onDiscard }) {
   const failed = item.status === 'failed'
   const saved = item.status === 'saved'
   const paused = item.status === 'paused'
 
   return (
-    <li className="flex items-center gap-3 rounded-lg border border-line bg-surface p-2">
-      <img src={item.thumb} alt="" className="h-12 w-12 shrink-0 rounded object-cover" />
-
-      <div className="min-w-0 flex-1">
-        <p
-          className={cn(
-            'flex flex-wrap items-center gap-1.5 text-sm font-medium',
-            failed ? 'text-bad-text' : saved ? 'text-ok-text' : paused ? 'text-warn-text' : 'text-fg',
-          )}
-        >
-          {STATUS_LABEL[item.status]}
-          {item.continuation ? (
-            <span
-              title="Continuation of the previous page"
-              className="inline-flex items-center gap-1 rounded border border-line px-1 py-px text-[10px] font-medium uppercase tracking-wide text-muted"
-            >
-              <Layers size={10} aria-hidden="true" />
-              same visit
+    <li className={cn(
+      'rounded-xl border border-line bg-surface p-3',
+      failed && 'border-bad/50',
+    )}>
+      <div className="flex items-start gap-3">
+        <img src={item.thumb} alt="" className="h-16 w-12 shrink-0 rounded border border-line object-contain" />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <h3 className="font-semibold">Page {number}</h3>
+            <span className={cn(
+              'inline-flex items-center gap-1 rounded-md bg-surface-raised px-2 py-1 text-sm font-medium',
+              failed && 'bg-bad-soft text-bad-text',
+              saved && 'bg-ok-soft text-ok-text',
+              paused && 'bg-warn-soft text-warn-text',
+            )}>
+              {saved ? <Check size={16} aria-hidden="true" /> : null}
+              {STATUS_LABEL[item.status]}
             </span>
+          </div>
+          {item.error || item.summary ? (
+            <p className="mt-1 text-sm text-muted">{item.error || item.summary}</p>
           ) : null}
-        </p>
-        <p className={cn('text-xs text-muted', item.error ? 'break-words' : 'truncate')}>
-          {item.error || item.summary || (item.quality?.ok === false ? item.quality.message : '')}
-        </p>
+          {item.quality?.ok === false ? (
+            <p className="mt-1 flex gap-1.5 text-sm text-warn-text">
+              <TriangleAlert size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
+              {saved ? 'Check the saved details. The photo was hard to read.' : item.quality.message}
+            </p>
+          ) : null}
+        </div>
       </div>
-
-      {saved ? (
-        <Check size={18} aria-hidden="true" className="mr-1 shrink-0 text-ok" />
-      ) : failed ? (
-        <>
-          <Button size="sm" variant="secondary" onClick={() => onRetry(item.id)}>
-            Retry
+      {failed || paused ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {failed ? (
+            <Button
+              className="flex-auto justify-center"
+              aria-label={`Retry page ${number}`}
+              onClick={() => onRetry(item.id)}
+            >
+              <RotateCcw size={16} aria-hidden="true" />
+              Retry
+            </Button>
+          ) : null}
+          <Button
+            variant="secondary"
+            className="flex-auto justify-center"
+            aria-label={`Discard page ${number}`}
+            onClick={() => onDiscard(item.id)}
+          >
+            Discard
           </Button>
-          <Button size="icon" variant="ghost" aria-label="Discard" onClick={() => onRemove(item.id)}>
-            <Trash2 size={16} aria-hidden="true" />
-          </Button>
-        </>
-      ) : paused ? (
-        <Button size="icon" variant="ghost" aria-label="Discard" onClick={() => onRemove(item.id)}>
-          <X size={16} aria-hidden="true" />
-        </Button>
-      ) : (
-        <span
-          aria-hidden="true"
-          className="mr-2 h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line-strong border-t-accent"
-        />
-      )}
+        </div>
+      ) : null}
     </li>
   )
 }
 
 function describePage(page, isNewDocument) {
   const bits = []
-  if (!isNewDocument) bits.push('continued')
+  if (!isNewDocument) bits.push('Same visit')
   if (page.serviceDate) bits.push(page.serviceDate)
   if (page.mileage) bits.push(`${page.mileage.toLocaleString('en-US')} mi`)
   bits.push(`${page.lineItems.length} ${page.lineItems.length === 1 ? 'item' : 'items'}`)

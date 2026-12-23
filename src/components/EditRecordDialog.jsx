@@ -8,7 +8,7 @@ import {
 } from '../lib/db.js'
 import { toISODate } from '../lib/dates.js'
 import { findVisitFor } from '../lib/visits.js'
-import { VERDICTS } from '../lib/serviceItems.js'
+import { isQuoteOnly, VERDICTS } from '../lib/serviceItems.js'
 import { Button } from './ui/Button.jsx'
 import { Dialog } from './ui/Dialog.jsx'
 import { Field, Input, Select, Textarea } from './ui/Field.jsx'
@@ -65,6 +65,8 @@ function EditRecordForm({ open, onOpenChange, record, vehicleId, rules, allRecor
   const [form, setForm] = useState(() => (record ? toForm(record) : blankForm()))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const quote = isQuoteOnly(record?.service_type_raw)
   // Defaults on: the date, odometer and shop belong to the visit, so changing
   // one of them on a single row is nearly always meant for all of them.
   const [applyToVisit, setApplyToVisit] = useState(true)
@@ -89,6 +91,7 @@ function EditRecordForm({ open, onOpenChange, record, vehicleId, rules, allRecor
 
   async function onSubmit(event) {
     event.preventDefault()
+    if (busy || confirmDelete) return
     setError(null)
     setBusy(true)
 
@@ -114,14 +117,16 @@ function EditRecordForm({ open, onOpenChange, record, vehicleId, rules, allRecor
         // Carry the visit-level fields to the rest of the visit, so correcting
         // a date does not strand this row in a visit of one.
         if (applyToVisit && siblings.length > 0) {
-          await updateServiceRecords(
-            siblings.map((r) => r.id),
-            {
-              service_date: payload.service_date,
-              mileage_at_service: payload.mileage_at_service,
-              vendor: payload.vendor,
-            },
-          )
+          // A cost-only edit must not clear dates or mileage on other pages.
+          const changes = {}
+          if (payload.service_date !== (record.service_date || null)) changes.service_date = payload.service_date
+          if (payload.mileage_at_service !== numberOrNull(record.mileage_at_service)) {
+            changes.mileage_at_service = payload.mileage_at_service
+          }
+          if (payload.vendor !== (record.vendor?.trim() || null)) changes.vendor = payload.vendor
+          if (Object.keys(changes).length) {
+            await updateServiceRecords(siblings.map((r) => r.id), changes)
+          }
         }
       } else {
         await createServiceRecord({ ...payload, vehicle_id: vehicleId, source: 'manual' })
@@ -155,25 +160,42 @@ function EditRecordForm({ open, onOpenChange, record, vehicleId, rules, allRecor
         if (!busy) onOpenChange(next)
       }}
       title={record ? 'Edit record' : 'Add a record'}
-      description={record?.source === 'ocr' ? 'Scanned from a receipt. Correct anything OCR got wrong.' : undefined}
+      description={record ? 'Update this item from your service log.' : 'Enter the work or reading you want to log.'}
       footer={
-        <>
-          {record ? (
-            <Button variant="danger" onClick={onDelete} disabled={busy} className="mr-auto">
-              Delete
+        confirmDelete ? (
+          <div className="w-full">
+            <p role="alert" className="mb-2 text-sm text-fg">Permanently delete this item?</p>
+            <div className="flex flex-wrap justify-between gap-2">
+              <Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={busy}>Keep item</Button>
+              <Button variant="danger" onClick={onDelete} loading={busy}>Delete item</Button>
+            </div>
+            <ErrorNote>{error}</ErrorNote>
+          </div>
+        ) : (
+          <>
+            {record ? (
+              <Button variant="danger" onClick={() => setConfirmDelete(true)} disabled={busy} className="mr-auto">
+                Delete
+              </Button>
+            ) : null}
+            <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
+              Cancel
             </Button>
-          ) : null}
-          <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
-            Cancel
-          </Button>
-          <Button form="edit-record" type="submit" loading={busy}>
-            Save
-          </Button>
-        </>
+            <Button form="edit-record" type="submit" loading={busy}>
+              Save
+            </Button>
+          </>
+        )
       }
     >
       <form id="edit-record" onSubmit={onSubmit} className="flex flex-col gap-4 pb-4">
-        <div className="grid grid-cols-2 gap-3">
+        {record?.service_type_raw ? (
+          <div className="rounded-lg bg-surface-raised px-3 py-2 text-sm wrap-anywhere">
+            {record.service_type_raw}
+            {quote ? <p className="mt-1 font-medium text-warn-text">This quote is excluded from spending.</p> : null}
+          </div>
+        ) : null}
+        <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Date">
             {({ id }) => (
               <Input id={id} type="date" value={form.service_date} onChange={set('service_date')} />
@@ -203,11 +225,7 @@ function EditRecordForm({ open, onOpenChange, record, vehicleId, rules, allRecor
               className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--gb-accent)]"
             />
             <span className="text-sm leading-snug text-fg">
-              Apply the date, odometer and shop to all {siblings.length + 1} items from this visit
-              <span className="mt-0.5 block text-xs text-muted">
-                One trip to the shop has one date — these three belong to the visit rather than to
-                each line.
-              </span>
+              Apply changes to date, mileage and shop to all {siblings.length + 1} rows in this visit
             </span>
           </label>
         ) : null}
@@ -236,7 +254,7 @@ function EditRecordForm({ open, onOpenChange, record, vehicleId, rules, allRecor
                 aria-describedby={describedBy}
                 type="number"
                 inputMode="decimal"
-                step="0.1"
+                step="0.01"
                 min={0}
                 value={form.measured_value}
                 onChange={set('measured_value')}
@@ -260,7 +278,7 @@ function EditRecordForm({ open, onOpenChange, record, vehicleId, rules, allRecor
           </Field>
         ) : null}
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Cost">
             {({ id }) => (
               <Input
@@ -291,7 +309,7 @@ function EditRecordForm({ open, onOpenChange, record, vehicleId, rules, allRecor
           )}
         </Field>
 
-        <ErrorNote>{error}</ErrorNote>
+        {!confirmDelete && <ErrorNote>{error}</ErrorNote>}
       </form>
     </Dialog>
   )
