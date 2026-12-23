@@ -67,7 +67,8 @@ export default function VehicleDetail() {
   if (error) {
     return (
       <AppShell>
-        <ErrorNote>{error}</ErrorNote>
+        <ErrorNote className="mb-4">{error}</ErrorNote>
+        <Button onClick={refresh}>Retry</Button>
       </AppShell>
     )
   }

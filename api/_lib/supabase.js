@@ -60,6 +60,9 @@ export async function requireUser(req) {
   })
 
   const { data, error } = await supabase.auth.getUser(token)
+  if (error && (!error.status || error.status >= 500 || error.status === 429)) {
+    throw Object.assign(new Error('Cannot verify your session right now. Try again shortly.'), { statusCode: 503 })
+  }
   if (error || !data?.user) {
     throw Object.assign(new Error('Session expired. Sign in again.'), { statusCode: 401 })
   }
@@ -70,9 +73,9 @@ export async function requireUser(req) {
 /** Uniform error shape, so the client can render `error` without unwrapping. */
 export function sendError(res, err) {
   const status = err?.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500
-  if (status >= 500) console.error(err)
+  if (status >= 500) console.error('API request failed', status)
 
-  const payload = { error: err?.message || 'Something went wrong.' }
+  const payload = { error: (err?.statusCode && err.message) || 'Something went wrong.' }
 
   // Rate limits carry the two things the client needs to keep a long scanning
   // batch moving: how long to wait, and whether waiting will help at all.

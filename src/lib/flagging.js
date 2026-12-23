@@ -11,6 +11,7 @@
  * Everything here is pure — `now` is injected — so the behaviour is testable
  * without freezing clocks. See `flagging.test.js`.
  */
+import { isQuoteOnly } from './serviceItems.js'
 import { numberOrNull } from './num.js'
 import {
   AVG_DAYS_PER_MONTH,
@@ -300,8 +301,26 @@ function recordsForItem(records, itemKey) {
 
 function latestReading(records, itemKey) {
   return recordsForItem(records, itemKey).findLast((record) =>
-    numberOrNull(record.measured_value) != null && numberOrNull(record.mileage_at_service) != null,
+    numberOrNull(record.measured_value) != null &&
+    (toDate(record.service_date) || numberOrNull(record.mileage_at_service) != null),
   )
+}
+
+// A sorting fallback (e.g. preferring a dated row) is insufficient evidence
+// to clear a safety warning. Require a shared timeline.
+function comparable(a, b) {
+  return Boolean(toDate(a.service_date) && toDate(b.service_date)) ||
+    (numberOrNull(a.mileage_at_service) != null && numberOrNull(b.mileage_at_service) != null)
+}
+
+function currentRecords(records, key, now) {
+  const matching = recordsForItem(records, key)
+  if (!/^tires_tread_(front|rear)$/.test(key)) return matching
+  const fittings = recordsForItem(records, key.replace('tread', 'age'))
+    .filter((r) => !toDate(r.service_date) || toDate(r.service_date) <= now)
+  return matching.filter((reading) => !fittings.some((fit) =>
+    comparable(fit, reading) && compareRecordsByRecency(fit, reading) > 0,
+  ))
 }
 
 /** Odometer reading at which a target will be reached, as a date. Null if never. */
@@ -491,9 +510,8 @@ function evaluateMeasurable(rule, records, ctx) {
    * runs from the last visit that did record a figure, extrapolated forward to
    * today's odometer.
    *
-   * The odometer has to be present too: without it there is nothing to plot
-   * the reading against, and a missing one read as zero would put the point at
-   * the very start of the car's life.
+   * A dated reading is valid even without mileage. Use it directly if
+   * latest, but never give it a made-up position on the wear curve.
    */
   let points = records
     .map((r) => ({
@@ -502,7 +520,7 @@ function evaluateMeasurable(rule, records, ctx) {
       date: toDate(r.service_date),
       record: r,
     }))
-    .filter((p) => p.value != null && p.mileage != null)
+    .filter((p) => p.value != null && (p.date || p.mileage != null))
 
   if (points.length === 0) {
     return unknownFlag(
@@ -521,10 +539,11 @@ function evaluateMeasurable(rule, records, ctx) {
   points = points.slice(start)
 
   const latest = points[points.length - 1]
-  const ratePerMile = wearRatePerMile(points)
+  const plotted = points.filter((p) => p.mileage != null)
+  const ratePerMile = latest.mileage == null ? null : wearRatePerMile(plotted)
   const ratePer10k = ratePerMile != null && ratePerMile > 0 ? ratePerMile * 10000 : null
 
-  const milesSinceMeasured = Math.max(0, ctx.currentMileage - latest.mileage)
+  const milesSinceMeasured = latest.mileage == null ? null : Math.max(0, ctx.currentMileage - latest.mileage)
   const estimate =
     ratePer10k != null
       ? Math.max(0, latest.value - (ratePer10k * milesSinceMeasured) / 10000)
@@ -567,9 +586,10 @@ function evaluateMeasurable(rule, records, ctx) {
     } else {
       reason = `Measured ${raw}${measuredWhen}, comfortably above the ${yellowText} line.`
     }
-    detail =
-      points.length === 1
-        ? 'Only one measurement on file, so there is no wear rate yet — a second one will start the projection.'
+    detail = latest.mileage == null
+      ? 'Missing mileage prevents a wear projection. Showing the last recorded measurement.'
+      : plotted.length === 1
+        ? 'Only one measurement with mileage on file, so there is no wear rate yet — a second one will start the projection.'
         : 'All readings were taken at the same odometer, so there is no wear rate yet.'
   } else if (status === STATUS.RED) {
     reason = `About ${shown} left — at or below the ${redText} replace line. Last measured ${formatMeasurement(latest.value, rule.unit)}${measuredWhen}.`
@@ -712,7 +732,13 @@ function compareFlags(a, b) {
  * @param {Date}     [input.now]      Injected for testability.
  */
 export function buildFlags({ vehicle, records = [], rules = [], overrides = [], now = new Date() }) {
-  const scoped = vehicle?.id ? records.filter((r) => !r.vehicle_id || r.vehicle_id === vehicle.id) : records
+  const scoped = records.filter((r) => {
+    if (vehicle?.id && r.vehicle_id && r.vehicle_id !== vehicle.id) return false
+    // A shop can record an actual measurement and recommend work on the same line.
+    return !isQuoteOnly(r.service_type_raw) ||
+      (r.service_type?.startsWith('brake_rotors') && VERDICT_STATUS[r.verdict]) ||
+      (/^(brake_pads|tires_tread)/.test(r.service_type) && numberOrNull(r.measured_value) != null)
+  })
 
   const observations = collectOdometerObservations(vehicle, scoped)
   const pace = estimateDrivingPace(observations)
@@ -727,7 +753,7 @@ export function buildFlags({ vehicle, records = [], rules = [], overrides = [], 
     const reading = latestReading(scoped, key)
     return reading && rules.some((rule) => rule.item_key === key && rule.type === 'measurable') &&
       overrideMap.get(key)?.enabled !== false &&
-      (!combinedPads || compareRecordsByRecency(reading, combinedPads) >= 0)
+      (!combinedPads || (comparable(reading, combinedPads) && compareRecordsByRecency(reading, combinedPads) >= 0))
   })
 
   const flags = []
@@ -739,7 +765,7 @@ export function buildFlags({ vehicle, records = [], rules = [], overrides = [], 
     if (override?.enabled === false) continue
 
     const rule = resolveRule(base, override)
-    const evaluated = evaluateRule(rule, recordsForItem(scoped, rule.item_key), ctx)
+    const evaluated = evaluateRule(rule, currentRecords(scoped, rule.item_key, now), ctx)
 
     // Projections built on a guessed pace deserve a visible caveat rather than
     // false confidence — but only where a projection is actually being shown.

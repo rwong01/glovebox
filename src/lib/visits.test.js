@@ -217,3 +217,18 @@ describe('finding the visit a record belongs to', () => {
     expect(findVisitFor([record()], 'nope')).toBeNull()
   })
 })
+
+it('counts equal-price parts and labor once across invoice pages and excludes unapproved work', () => {
+  const parts = record({ receipt_group: 'invoice', service_type_raw: 'Filter parts', cost: 42.19 })
+  const labor = record({ receipt_group: 'invoice', service_type_raw: 'Filter labor', cost: 42.19 })
+  const records = [
+    { ...parts, service_date: null, vendor: null, mileage_at_service: null }, labor,
+    { ...parts, id: 'page2', cost: null },
+    { ...labor, id: 'page2-labor' },
+    record({ service_type_raw: 'Quote: premium oil', cost: 180 }),
+  ]
+  expect(summariseServiceCosts(records, new Date(2024, 2, 3))).toEqual({
+    year: 2024, ytd: 84.38, total: 84.38, undated: 0,
+    years: [{ year: 2024, cost: 84.38 }],
+  })
+})

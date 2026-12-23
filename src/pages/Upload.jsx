@@ -43,7 +43,8 @@ export default function Upload() {
   if (error) {
     return (
       <AppShell>
-        <ErrorNote>{error}</ErrorNote>
+        <ErrorNote className="mb-4">{error}</ErrorNote>
+        <Button onClick={refresh}>Retry</Button>
       </AppShell>
     )
   }
@@ -68,12 +69,12 @@ export default function Upload() {
         </p>
       </header>
 
-      <ReceiptUploader vehicleId={vehicle.id} itemKeys={itemKeys} onSaved={onSaved} />
+      <ReceiptUploader key={vehicle.id} vehicleId={vehicle.id} itemKeys={itemKeys} onSaved={onSaved} />
 
       {savedCount > 0 ? (
         <div className="mt-6 flex items-center justify-between gap-3 border-t border-line pt-5">
           <p className="text-sm text-muted">
-            {savedCount} {savedCount === 1 ? 'receipt' : 'receipts'} added.
+            {savedCount} {savedCount === 1 ? 'page' : 'pages'} added.
           </p>
           <Button as={Link} to={`/vehicle/${vehicleId}`} variant="secondary">
             Back to {vehicle.nickname}

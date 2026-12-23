@@ -72,7 +72,11 @@ export function toCanonicalMeasurement(value, unit, itemKey) {
   const n = parseMeasurementValue(value)
   if (target == null || n == null) return null
 
-  const from = normaliseUnit(unit) ?? target
+  const embedded = typeof value === 'string'
+    ? value.match(/\/\s*32\b|mm\b|cm\b|in(?:ches)?\b|"/i)?.[0]
+    : null
+  const source = embedded || unit
+  const from = source ? normaliseUnit(source) : target
 
   const inMillimetres =
     from === 'mm' ? n : from === 'in' ? n * 25.4 : from === '32nds' ? n * MM_PER_32ND : null
@@ -92,7 +96,7 @@ function normaliseUnit(unit) {
   const u = String(unit).toLowerCase().trim()
   if (u.includes('32')) return '32nds'
   if (u.startsWith('mm') || u.includes('milli')) return 'mm'
-  if (u === 'in' || u.includes('inch')) return 'in'
+  if (u === '"' || u === 'in' || u.includes('inch')) return 'in'
   return null
 }
 
@@ -101,11 +105,22 @@ export function parseMeasurementValue(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   if (typeof value !== 'string') return null
 
-  const fraction = /^\s*(\d+(?:\.\d+)?)\s*\/\s*32/.exec(value)
+  const fraction = /^\s*(\d+(?:\.\d+)?)\s*\/\s*32\b/.exec(value)
   if (fraction) return Number(fraction[1])
 
-  const plain = /-?\d+(?:\.\d+)?/.exec(value)
-  return plain ? Number(plain[0]) : null
+  const plain = /^\s*(-?(?:\d+(?:\.\d+)?|\.\d+))(?![\d.]|\s*\/)/.exec(value)
+  return plain ? Number(plain[1]) : null
 }
 
 export const VERDICTS = ['within_spec', 'near_minimum', 'below_minimum']
+
+/** Also recognises older records that predate structured OCR work status. */
+export function isQuoteOnly(text) {
+  if (typeof text !== 'string') return false
+  if (/^\s*quote:/i.test(text)) return true
+  // A single description may include a billed service and a separate refusal.
+  const completed = /\b(?:completed|performed|installed|replaced|changed|paid)\b/i
+  if (text.split(/[,;]|\band\b/i).some(part => completed.test(part) && !/\b(?:not|never|declined|deferred|unapproved|refused)\b/i.test(part))) return false
+  if (/\b(?:declined|deferred|unapproved|not (?:approved|authorized|performed|done)|customer refused)\b/i.test(text)) return true
+  return /\b(?:quot(?:e[ds]?|ation)|estimates?|recommend(?:ed|ations?|s)?|proposed)\b/i.test(text)
+}

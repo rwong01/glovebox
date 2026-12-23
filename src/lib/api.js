@@ -9,7 +9,8 @@
 import { supabase } from './supabaseClient.js'
 
 async function authHeader() {
-  const { data } = await supabase.auth.getSession()
+  const { data, error } = await supabase.auth.getSession()
+  if (error) throw new Error('Could not refresh your session. Check your connection and retry.')
   const token = data?.session?.access_token
   if (!token) throw new Error('Your session has expired. Sign in again.')
   return { Authorization: `Bearer ${token}` }
@@ -17,7 +18,12 @@ async function authHeader() {
 
 async function post(path, body) {
   const headers = { 'content-type': 'application/json', ...(await authHeader()) }
-  const response = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) })
+  let response
+  try {
+    response = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) })
+  } catch {
+    throw new Error('Connection lost. Check your network and retry this page.')
+  }
 
   let payload = null
   try {
@@ -39,14 +45,23 @@ async function post(path, body) {
 }
 
 /** Runs one image through the vision model. Writes nothing. */
-export function extractReceipt({ image, mimeType, itemKeys }) {
-  return post('/api/extract-receipt', { image, mimeType, itemKeys })
+export async function extractReceipt({ image, mimeType, itemKeys }) {
+  const result = await post('/api/extract-receipt', { image, mimeType, itemKeys })
+  if (!Array.isArray(result?.extraction?.lineItems) || !result.extraction.lineItems.length) {
+    throw new Error('No service items were read. Retry or upload a clearer photo.')
+  }
+  return result
 }
 
 /**
  * Saves an extraction as one or more service records.
  * Resolves with `{ records, receiptGroup, mileageConflict }`.
  */
-export function saveRecord({ vehicleId, extraction, source }) {
-  return post('/api/save-record', { vehicleId, extraction, source })
+export async function saveRecord({ vehicleId, extraction, source, pageId }) {
+  const result = await post('/api/save-record', { vehicleId, extraction, source, pageId })
+  if (!Array.isArray(result?.records) || !result.records.length ||
+      result.records.length !== extraction.lineItems.length || !result.receiptGroup) {
+    throw new Error('The server did not confirm this save. Retry this page.')
+  }
+  return result
 }
