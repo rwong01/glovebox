@@ -78,6 +78,29 @@ const RULES = [
 
 const ruleFor = (key) => RULES.filter((r) => r.item_key === key)
 
+describe('combined brake pad history', () => {
+  const front = ruleFor('brake_pads_front')[0]
+  const rules = [front, ...ruleFor('brake_pads_rear'), { ...front, item_key: 'brake_pads' }]
+  const records = [
+    { service_type: 'brake_pads', service_date: '2023-08-14', mileage_at_service: 130240, measured_value: 2 },
+    { service_type: 'brake_pads_front', service_date: '2026-01-15', mileage_at_service: 143317, measured_value: 7 },
+    { service_type: 'brake_pads_rear', service_date: '2026-01-15', mileage_at_service: 143317, measured_value: 6 },
+  ]
+
+  it('uses newer readings for both axles instead of the old combined warning', () => {
+    const { flags } = buildFlags({ records, rules, now: NOW })
+    expect(Object.fromEntries(flags.map((flag) => [flag.itemKey, flag.estimatedValue]))).toEqual({
+      brake_pads_front: 7,
+      brake_pads_rear: 6,
+    })
+  })
+
+  it('retains the combined warning when only one axle has a newer reading', () => {
+    const { flags } = buildFlags({ records: records.slice(0, 2), rules, now: NOW })
+    expect(flags.find((flag) => flag.itemKey === 'brake_pads')?.status).toBe(STATUS.RED)
+  })
+})
+
 /** `monthsAgo(6)` -> a YYYY-MM-DD string six calendar months before NOW. */
 function monthsAgo(n) {
   const d = addMonths(NOW, -n)

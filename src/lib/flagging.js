@@ -298,6 +298,12 @@ function recordsForItem(records, itemKey) {
   return records.filter((r) => r?.service_type === itemKey).sort(compareRecordsByRecency)
 }
 
+function latestReading(records, itemKey) {
+  return recordsForItem(records, itemKey).findLast((record) =>
+    numberOrNull(record.measured_value) != null && numberOrNull(record.mileage_at_service) != null,
+  )
+}
+
 /** Odometer reading at which a target will be reached, as a date. Null if never. */
 function projectDateForOdometer(target, ctx) {
   const remaining = target - ctx.currentMileage
@@ -714,10 +720,20 @@ export function buildFlags({ vehicle, records = [], rules = [], overrides = [], 
   const ctx = { now, pace, currentMileage: odometer.miles }
 
   const overrideMap = new Map(overrides.map((o) => [o.item_key, o]))
+  const combinedPads = latestReading(scoped, 'brake_pads')
+  // Old imports recorded both axles under one key. Retire that warning once
+  // separate warnings cover both axles with readings at least as recent.
+  const hasCurrentAxleReadings = ['brake_pads_front', 'brake_pads_rear'].every((key) => {
+    const reading = latestReading(scoped, key)
+    return reading && rules.some((rule) => rule.item_key === key && rule.type === 'measurable') &&
+      overrideMap.get(key)?.enabled !== false &&
+      (!combinedPads || compareRecordsByRecency(reading, combinedPads) >= 0)
+  })
 
   const flags = []
   for (const base of rules) {
     if (base.type === 'other') continue // catch-all bucket, never flagged
+    if (base.item_key === 'brake_pads' && hasCurrentAxleReadings) continue
 
     const override = overrideMap.get(base.item_key)
     if (override?.enabled === false) continue
